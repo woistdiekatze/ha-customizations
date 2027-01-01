@@ -1,0 +1,49 @@
+# Dashboard > Edit > Raw configuration editor (add under views:)
+# Needs: auto-entities (HACS)
+views:
+  - title: Albums
+    path: albums
+    icon: mdi:album
+    type: panel
+    cards:
+      - type: vertical-stack
+        cards:
+          - type: entities
+            entities:
+              - input_text.ma_artist
+              - input_select.ma_player
+          - type: custom:auto-entities
+            show_empty: false
+            card:
+              type: grid
+              columns: 2
+              square: false
+            card_param: cards
+            filter:
+              template: |
+                {% set ns = namespace(cards=[]) %}
+                {% for a in state_attr('sensor.ma_artist_albums', 'albums') or [] %}
+                  {% set play = {'action': 'perform-action',
+                       'perform_action': 'script.ma_album',
+                       'data': {'uri': a.uri, 'enqueue': 'replace'}} %}
+                  {% set add = {'action': 'perform-action',
+                       'perform_action': 'script.ma_album',
+                       'data': {'uri': a.uri, 'enqueue': 'add'}} %}
+                  {% set cover = {'type': 'picture', 'image': a.image,
+                       'tap_action': play} if a.image else
+                       {'type': 'button', 'icon': 'mdi:album',
+                        'show_name': false, 'tap_action': play} %}
+                  {% set ns.cards = ns.cards + [{
+                    'type': 'vertical-stack',
+                    'cards': [
+                      cover,
+                      {'type': 'markdown', 'content': '**' ~ a.name ~ '**'},
+                      {'type': 'horizontal-stack', 'cards': [
+                        {'type': 'button', 'name': 'Play', 'icon': 'mdi:play',
+                         'icon_height': '24px', 'tap_action': play},
+                        {'type': 'button', 'name': 'Add', 'icon': 'mdi:playlist-plus',
+                         'icon_height': '24px', 'tap_action': add}
+                      ]}
+                    ]}] %}
+                {% endfor %}
+                {{ ns.cards }}

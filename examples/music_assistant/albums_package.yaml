@@ -1,0 +1,100 @@
+# Save as /config/packages/ma_albums.yaml
+# Needs: Music Assistant integration
+# EDIT: the player list under input_select
+
+input_text:
+  ma_artist:
+    name: Artist
+    icon: mdi:account-music
+
+input_select:
+  ma_player:
+    name: Player
+    icon: mdi:speaker
+    options:
+      - media_player.living_room   # <- your Music Assistant players
+      - media_player.kitchen
+
+template:
+  - triggers:
+      - trigger: state
+        entity_id:
+          - input_text.ma_artist
+    actions:
+      - variables:
+          artist: "{{ states('input_text.ma_artist') | trim }}"
+          player: "{{ states('input_select.ma_player') }}"
+          albums: []
+          found: ""
+      - if:
+          - condition: template
+            value_template: "{{ artist != '' }}"
+        then:
+          - action: music_assistant.search
+            data:
+              config_entry_id: "{{ config_entry_id(player) }}"
+              name: "{{ artist }}"
+              media_type:
+                - artist
+              limit: 5
+            response_variable: result
+          - if:
+              - condition: template
+                value_template: "{{ result.artists | count > 0 }}"
+            then:
+              - variables:
+                  match: >
+                    {% set exact = result.artists
+                       | selectattr('name', 'eq', artist) | list %}
+                    {{ (exact or result.artists) | first }}
+              - action: media_player.browse_media
+                target:
+                  entity_id: "{{ player }}"
+                data:
+                  media_content_type: artist
+                  media_content_id: "{{ match.uri }}"
+                response_variable: browse
+              - variables:
+                  found: "{{ match.name }}"
+                  albums: >
+                    {% set ns = namespace(list=[]) %}
+                    {% for c in browse[player].children %}
+                      {% set ns.list = ns.list + [{
+                           'name': c.title,
+                           'uri': c.media_content_id,
+                           'image': c.thumbnail or ''
+                         }] %}
+                    {% endfor %}
+                    {{ ns.list | sort(attribute='name') }}
+    sensor:
+      - name: MA artist albums
+        unique_id: ma_artist_albums
+        default_entity_id: sensor.ma_artist_albums
+        state: "{{ albums | count }}"
+        attributes:
+          artist: "{{ found }}"
+          albums: "{{ albums }}"
+
+script:
+  ma_album:
+    alias: Play or queue album
+    mode: queued
+    fields:
+      uri:
+        required: true
+      enqueue:
+        required: true
+    sequence:
+      - action: music_assistant.play_media
+        target:
+          entity_id: "{{ states('input_select.ma_player') }}"
+        data:
+          media_id: "{{ uri }}"
+          media_type: album
+          enqueue: "{{ enqueue }}"
+
+# Album lists can be large; keep them out of the database
+recorder:
+  exclude:
+    entities:
+      - sensor.ma_artist_albums
