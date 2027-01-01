@@ -1,4 +1,4 @@
-"""Browse an artist's albums and play or queue them on the active Spotify device."""
+"""Browse an artist's albums and play them or append them to the playlist on the active Spotify device."""
 
 from pathlib import Path
 
@@ -22,7 +22,7 @@ async def async_setup(hass: HomeAssistant, config) -> bool:
     card = Path(__file__).parent / "frontend" / "card.js"
     await hass.http.async_register_static_paths([StaticPathConfig(CARD_URL, str(card), False)])
     add_extra_js_url(hass, f"{CARD_URL}?v={VERSION}")
-    for command in (ws_search, ws_play, ws_queue):
+    for command in (ws_search, ws_play, ws_append):
         websocket_api.async_register_command(hass, command)
     return True
 
@@ -115,13 +115,16 @@ async def ws_play(hass, connection, msg):
 
 
 @websocket_api.websocket_command(
-    {vol.Required("type"): f"{DOMAIN}/queue", vol.Required("uri"): str}
+    {vol.Required("type"): f"{DOMAIN}/append", vol.Required("uri"): str}
 )
 @websocket_api.async_response
-async def ws_queue(hass, connection, msg):
+async def ws_append(hass, connection, msg):
     async def job():
         context = connection.context(msg)
-        # Spotify can only queue tracks, not whole albums.
+        state = await _call(hass, context, "get_player_playback_state")
+        playing = state["result"].get("context") or {}
+        if playing.get("type") != "playlist":
+            raise HomeAssistantError("Spotify is not playing a playlist right now")
         tracks = await _call(
             hass,
             context,
@@ -129,7 +132,16 @@ async def ws_queue(hass, connection, msg):
             album_id=msg["uri"].split(":")[-1],
             limit_total=9999,
         )
-        uris = ",".join(t["uri"] for t in tracks["result"]["items"])
-        await _call(hass, context, "add_player_queue_items", response=False, uris=uris)
+        uris = [t["uri"] for t in tracks["result"]["items"]]
+        # Spotify accepts at most 100 items per request. No position means "at the end".
+        for start in range(0, len(uris), 100):
+            await _call(
+                hass,
+                context,
+                "playlist_items_add",
+                response=False,
+                playlist_id=playing["uri"].split(":")[-1],
+                uris=",".join(uris[start : start + 100]),
+            )
 
     await _reply(connection, msg, job())

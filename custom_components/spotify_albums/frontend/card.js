@@ -63,7 +63,7 @@ class SpotifyAlbumsCard extends HTMLElement {
     this._status("…");
     try {
       await this._hass.callWS({ type: `spotify_albums/${action}`, uri: album.uri });
-      this._status(`${action === "play" ? "Playing" : "Added to queue"}: ${album.name}`);
+      this._status(`${action === "play" ? "Playing" : "Added to end of playlist"}: ${album.name}`);
     } catch (err) {
       this._status(err.message);
     }
@@ -81,7 +81,7 @@ class SpotifyAlbumsCard extends HTMLElement {
     if (album.image) { cover.src = album.image; cover.alt = album.name; }
     cover.addEventListener("click", () => this._send("play", album));
     const row = el("div", "row");
-    for (const [label, action] of [["Play", "play"], ["Add", "queue"]]) {
+    for (const [label, action] of [["Play", "play"], ["Add", "append"]]) {
       const button = el("button", "", label);
       button.addEventListener("click", () => this._send(action, album));
       row.append(button);
@@ -97,6 +97,6 @@ if (!customElements.get("spotify-albums-card")) {
   window.customCards.push({
     type: "spotify-albums-card",
     name: "Spotify Albums",
-    description: "An artist's albums with Play and Add to queue",
+    description: "An artist's albums with Play and Add to playlist",
   });
 }

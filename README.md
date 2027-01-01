@@ -1,6 +1,6 @@
 # Spotify Albums
 
-Search an artist, see the albums, and play or queue them on the device Spotify is already using.
+Search an artist, see the albums, and play them, or append them to the current playlist, on the device Spotify is already using.
 
 Requires [SpotifyPlus](https://github.com/thlucas1/homeassistantcomponent_spotifyplus), set up and authorized.
 

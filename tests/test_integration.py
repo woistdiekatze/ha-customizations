@@ -22,7 +22,16 @@ async def test_flow_and_commands(hass, hass_ws_client, enable_custom_integration
     fake("get_artist_albums", [{"name": "Arrival", "uri": "spotify:album:9", "image_url": None}])
     fake("get_album_tracks", [{"uri": "spotify:track:a"}, {"uri": "spotify:track:b"}])
     fake("player_media_play_context", [])
-    fake("add_player_queue_items", [])
+    fake("playlist_items_add", [])
+    playing = {"type": "playlist", "uri": "spotify:playlist:PL"}
+
+    async def state(call):
+        return {"result": {"context": playing}}
+
+    hass.services.async_register(
+        "spotifyplus", "get_player_playback_state", state,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
     assert await async_setup_component(hass, "http", {})
 
     flow = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
@@ -45,8 +54,16 @@ async def test_flow_and_commands(hass, hass_ws_client, enable_custom_integration
     assert calls[-1][1]["limit_total"] == 9999
     await send(type=f"{DOMAIN}/play", uri="spotify:album:9")
     assert "device_id" not in calls[-1][1]
-    await send(type=f"{DOMAIN}/queue", uri="spotify:album:9")
+    await send(type=f"{DOMAIN}/append", uri="spotify:album:9")
     assert calls[-1][1]["uris"] == "spotify:track:a,spotify:track:b"
+    assert calls[-1][1]["playlist_id"] == "PL"
+    assert "position" not in calls[-1][1]
+
+    playing.clear()
+    before = len(calls)
+    await ws.send_json_auto_id({"type": f"{DOMAIN}/append", "uri": "spotify:album:9"})
+    assert not (await ws.receive_json())["success"]
+    assert len(calls) == before
 
     entry = hass.config_entries.async_entries(DOMAIN)[0]
     options = await hass.config_entries.options.async_init(entry.entry_id)
