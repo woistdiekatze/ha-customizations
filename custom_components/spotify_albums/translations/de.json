@@ -17,7 +17,8 @@
         "data": {
           "player": "SpotifyPlus-Player",
           "album_cache_days": "Albumlisten behalten (Tage)",
-          "podcast_cache_minutes": "Podcast-Folgenlisten behalten (Minuten, 0 = aus)"
+          "podcast_cache_minutes": "Podcast-Folgenlisten behalten (Minuten, 0 = aus)",
+          "finished_cache_days": "Gehörte Podcast-Folgen neu einlesen alle (Tage, 0 = immer)"
         }
       }
     }

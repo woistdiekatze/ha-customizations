@@ -20,16 +20,18 @@ from homeassistant.util import dt as dt_util
 from .const import (
     CARD_URL,
     CONF_ALBUM_DAYS,
+    CONF_FINISHED_DAYS,
     CONF_PLAYER,
     CONF_PODCAST_MINUTES,
     DEFAULT_ALBUM_DAYS,
+    DEFAULT_FINISHED_DAYS,
     DEFAULT_PODCAST_MINUTES,
     DOMAIN,
     SEARCH_FALLBACK_LIMIT,
     SPOTIFYPLUS,
     VERSION,
 )
-from .podcast import MAX_PAGES, PAGE, plan, touched
+from .podcast import MAX_PAGES, MAX_QUEUE, PAGE, done_block, plan
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 # SpotifyPlus: "... (retry-after: 66000 seconds)"
@@ -70,6 +72,8 @@ class AlbumCache:
         self._until: dict | None = None
         self._hass = hass
         self.podcasts: dict = {}  # in memory only: listening positions age fast
+        # where each show's finished block ends, counted from the oldest episode
+        self.markers = Store(hass, 1, f"{DOMAIN}.finished")
         # Two cards asking at once must not both go to Spotify.
         self._lock = asyncio.Lock()
 
@@ -302,21 +306,22 @@ async def ws_append(hass, connection, msg):
     await _reply(connection, msg, job())
 
 
-async def _next_episodes(hass, context, name: str, skip: str, fresh: bool):
+async def _next_episodes(hass, context, msg: dict, fresh: bool):
     """Plan what to play, from memory unless it is too old or `fresh` is asked."""
     podcasts = hass.data[DOMAIN].podcasts
-    key = (_player(hass), name.casefold(), skip)
+    name, skip = msg["podcast"].strip(), msg["skip"]
+    key = (_player(hass), name.casefold(), skip, msg["skip_finished"])
     minutes = _option(hass, CONF_PODCAST_MINUTES, DEFAULT_PODCAST_MINUTES)
     hit = podcasts.get(key)
     if not fresh and hit and time.time() - hit[0] < minutes * 60:
         return hit[1]
-    result = await _read_episodes(hass, context, name, skip)
+    result = await _read_episodes(hass, context, name, skip, msg["skip_finished"])
     podcasts[key] = (time.time(), result)
     return result
 
 
-async def _read_episodes(hass, context, name: str, skip: str):
-    """Find the show, read its episodes newest first, and plan what to play."""
+async def _read_episodes(hass, context, name: str, skip: str, skip_finished: bool):
+    """Find the show, read its episodes from the oldest end, and plan what to play."""
     cache = hass.data[DOMAIN]
 
     async def find_show():
@@ -335,9 +340,8 @@ async def _read_episodes(hass, context, name: str, skip: str):
     show = await cache.show(f"{_player(hass)}|show|{name.casefold()}", find_show)
     if not show:
         return None, [], 0
-    episodes = []
-    # Stop at the first page that holds something you listened to.
-    for page in range(MAX_PAGES):
+
+    async def read(offset: int, limit: int) -> dict:
         response = await cache.ask(
             "episodes",
             lambda: _call(
@@ -345,20 +349,60 @@ async def _read_episodes(hass, context, name: str, skip: str):
                 context,
                 "get_show_episodes",
                 show_id=show["id"],
-                limit=PAGE,
-                offset=page * PAGE,
+                limit=limit,
+                offset=offset,
             ),
         )
-        items = response["result"]["items"]
-        episodes += items
-        if len(items) < PAGE or any(touched(e) for e in items):
-            break
+        return response["result"]
+
     words = [w.strip().casefold() for w in skip.split(",") if w.strip()]
-    queue, position = plan(episodes, words)
-    return show["name"], queue, position
+    # Spotify lists newest first. The first page also tells how many there are.
+    newest = await read(0, PAGE)
+    total = newest.get("total") or len(newest["items"])
+
+    # Skip the finished block found last time. Counting from the oldest episode
+    # stays valid when new ones are published.
+    markers = await cache.markers.async_load() or {}
+    key = f"{_player(hass)}|{show['id']}|{skip.casefold()}"
+    days = _option(hass, CONF_FINISHED_DAYS, DEFAULT_FINISHED_DAYS)
+    mark = markers.get(key)
+    if mark and (time.time() - mark["time"] >= days * 86400 or mark["done"] > total):
+        mark = None
+    # Read its last episode again, to notice if the feed or its state changed.
+    end = total - mark["done"] + 1 if mark else total
+    episodes: list[dict] = []
+    queue, position = [], 0
+    for _ in range(MAX_PAGES):
+        start = max(0, end - PAGE)
+        chunk = (await read(start, end - start))["items"] if start else newest["items"][:end]
+        if mark and not episodes:
+            anchor = chunk[-1] if chunk else {}
+            if anchor.get("uri") != mark["uri"] or done_block([anchor], words) != 1:
+                mark, end = None, total  # start over from the oldest episode
+                continue
+        episodes = chunk + episodes
+        end = start
+        queue, position = plan(episodes, words, skip_finished)
+        if not end or len(queue) >= MAX_QUEUE:
+            oldest_first = episodes[::-1]
+            block = done_block(oldest_first, words)
+            if block and days:
+                markers[key] = {
+                    "done": block + (mark["done"] - 1 if mark else 0),
+                    "uri": oldest_first[block - 1]["uri"],
+                    # time of the last full read, so it is repeated now and then
+                    "time": mark["time"] if mark else time.time(),
+                }
+                await cache.markers.async_save(markers)
+            return show["name"], queue, position
+    raise HomeAssistantError("This podcast has too many episodes to read")
 
 
-PODCAST_FIELDS = {vol.Required("podcast"): str, vol.Optional("skip", default=""): str}
+PODCAST_FIELDS = {
+    vol.Required("podcast"): str,
+    vol.Optional("skip", default=""): str,
+    vol.Optional("skip_finished", default=False): bool,
+}
 
 
 @websocket_api.websocket_command(
@@ -368,7 +412,7 @@ PODCAST_FIELDS = {vol.Required("podcast"): str, vol.Optional("skip", default="")
 async def ws_podcast(hass, connection, msg):
     async def job():
         show, queue, position = await _next_episodes(
-            hass, connection.context(msg), msg["podcast"].strip(), msg["skip"], msg["fresh"]
+            hass, connection.context(msg), msg, msg["fresh"]
         )
         return {
             "show": show,
@@ -390,7 +434,7 @@ async def ws_podcast_play(hass, connection, msg):
         context = connection.context(msg)
         # Always read again, so the resume position is current.
         show, queue, position = await _next_episodes(
-            hass, context, msg["podcast"].strip(), msg["skip"], True
+            hass, context, msg, True
         )
         if not queue:
             raise HomeAssistantError("No unplayed episode found")

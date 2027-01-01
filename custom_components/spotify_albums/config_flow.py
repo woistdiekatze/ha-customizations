@@ -8,9 +8,11 @@ from homeassistant.helpers import selector
 
 from .const import (
     CONF_ALBUM_DAYS,
+    CONF_FINISHED_DAYS,
     CONF_PLAYER,
     CONF_PODCAST_MINUTES,
     DEFAULT_ALBUM_DAYS,
+    DEFAULT_FINISHED_DAYS,
     DEFAULT_PODCAST_MINUTES,
     DOMAIN,
     SPOTIFYPLUS,
@@ -73,6 +75,10 @@ class SpotifyAlbumsOptionsFlow(config_entries.OptionsFlow):
                     CONF_PODCAST_MINUTES,
                     default=entry.options.get(CONF_PODCAST_MINUTES, DEFAULT_PODCAST_MINUTES),
                 ): _number(0, 1440, "min"),
+                vol.Required(
+                    CONF_FINISHED_DAYS,
+                    default=entry.options.get(CONF_FINISHED_DAYS, DEFAULT_FINISHED_DAYS),
+                ): _number(0, 365, "d"),
             }
         )
         return self.async_show_form(step_id="init", data_schema=schema)

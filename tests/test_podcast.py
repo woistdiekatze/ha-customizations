@@ -18,18 +18,22 @@ async def test_podcast(hass, hass_ws_client, enable_custom_integrations):
     calls = []
     # newest first, as Spotify returns them
     feed = [
-        episode(6),
-        episode(5, is_playable=False, restrictions={"reason": "payment_required"}),
-        episode(4, name="PRO Folge 4"),
-        episode(3, at=120000),
-        episode(2, done=True),
-        episode(1),
+        episode(6, at=5000),  # started by accident
+        episode(5, done=True),
+        episode(4, is_playable=False, restrictions={"reason": "payment_required"}),
+        episode(3, name="PRO Folge 3"),
+        episode(2, at=120000),
+        episode(1, done=True),
     ]
 
     def fake(service, items):
         async def handler(call):
             calls.append((service, dict(call.data)))
-            return {"result": {"items": items}} if call.return_response else None
+            if not call.return_response:
+                return None
+            offset = call.data.get("offset", 0)
+            page = items[offset : offset + call.data["limit"]]
+            return {"result": {"items": page, "total": len(items)}}
 
         hass.services.async_register(
             "spotifyplus", service, handler, supports_response=SupportsResponse.OPTIONAL
@@ -52,26 +56,47 @@ async def test_podcast(hass, hass_ws_client, enable_custom_integrations):
         assert reply["success"], reply
         return reply["result"]
 
-    result = await send(type=f"{DOMAIN}/podcast", podcast="show", skip="pro ")
-    assert [e["name"] for e in result["episodes"]] == ["Folge 3", "Folge 6"]
+    args = {"podcast": "show", "skip": "pro "}
+    result = await send(type=f"{DOMAIN}/podcast", **args)
+    assert [e["name"] for e in result["episodes"]] == ["Folge 2", "Folge 5", "Folge 6"]
     assert result["position_ms"] == 120000
+    result = await send(type=f"{DOMAIN}/podcast", skip_finished=True, **args)
+    assert [e["name"] for e in result["episodes"]] == ["Folge 2", "Folge 6"]
 
     before = len(calls)
-    await send(type=f"{DOMAIN}/podcast", podcast="show", skip="pro ")
+    await send(type=f"{DOMAIN}/podcast", **args)
     assert len(calls) == before  # from memory
-    await send(type=f"{DOMAIN}/podcast", podcast="show", skip="pro ", fresh=True)
+    await send(type=f"{DOMAIN}/podcast", fresh=True, **args)
     assert len(calls) == before + 1
 
-    await send(type=f"{DOMAIN}/podcast_play", podcast="show", skip="pro ")
-    assert calls[-1][1]["uris"] == "spotify:episode:3,spotify:episode:6"
+    await send(type=f"{DOMAIN}/podcast_play", skip_finished=True, **args)
+    assert calls[-1][1]["uris"] == "spotify:episode:2,spotify:episode:6"
     assert calls[-1][1]["position_ms"] == 120000
     assert [c[0] for c in calls].count("search_shows") == 1  # show id is cached
 
-    # finished marker: start with the next one, from the beginning
-    feed[3] = episode(3, done=True)
-    result = await send(type=f"{DOMAIN}/podcast", podcast="show", skip="pro ")
-    assert [e["name"] for e in result["episodes"]] == ["Folge 6"]
-    assert result["position_ms"] == 0
+    # a long feed is read from its oldest end
+    feed[:] = [episode(n, done=n < 100) for n in range(120, 0, -1)]
+    result = await send(type=f"{DOMAIN}/podcast", fresh=True, **args)
+    assert result["episodes"][0]["name"] == "Folge 100"
+    assert len(result["episodes"]) == 21
+
+    # the finished block (1..99) was remembered: only the newest page is read
+    before = len(calls)
+    result = await send(type=f"{DOMAIN}/podcast", fresh=True, **args)
+    assert result["episodes"][0]["name"] == "Folge 100"
+    assert len(calls) == before + 1
+
+    # finishing more moves the marker, new episodes do not disturb it
+    feed[:] = [episode(n, done=n < 110) for n in range(125, 0, -1)]
+    result = await send(type=f"{DOMAIN}/podcast", fresh=True, **args)
+    assert result["episodes"][0]["name"] == "Folge 110"
+
+    # an episode vanishing from the feed is noticed: full read again
+    feed[:] = [e for e in feed if e["name"] != "Folge 5"]
+    before = len(calls)
+    result = await send(type=f"{DOMAIN}/podcast", fresh=True, **args)
+    assert result["episodes"][0]["name"] == "Folge 110"
+    assert len(calls) > before + 2
 
     # cache time 0 switches it off
     entry = hass.config_entries.async_entries(DOMAIN)[0]
@@ -83,4 +108,4 @@ async def test_podcast(hass, hass_ws_client, enable_custom_integrations):
     assert done["data"]["album_cache_days"] == 30
     before = len(calls)
     await send(type=f"{DOMAIN}/podcast", podcast="show", skip="pro ")
-    assert len(calls) == before + 1
+    assert len(calls) == before + 1  # read again, one request thanks to the marker
