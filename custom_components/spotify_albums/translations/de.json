@@ -1,0 +1,23 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Spotify Albums",
+        "description": "Wähle deinen SpotifyPlus-Player.",
+        "data": {
+          "player": "SpotifyPlus-Player"
+        }
+      }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Spotify Albums",
+        "data": {
+          "player": "SpotifyPlus-Player"
+        }
+      }
+    }
+  }
+}
