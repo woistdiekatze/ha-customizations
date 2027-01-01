@@ -1,3 +1,5 @@
+from datetime import date, timedelta
+
 from homeassistant.core import SupportsResponse
 from homeassistant.setup import async_setup_component
 
@@ -8,7 +10,7 @@ def episode(n, done=False, at=0, **extra):
     return {
         "name": f"Folge {n}",
         "uri": f"spotify:episode:{n}",
-        "release_date": "2026-01-01",
+        "release_date": str(date(2026, 1, 1) + timedelta(days=n)),
         "resume_point": {"fully_played": done, "resume_position_ms": at},
         **extra,
     }
@@ -109,3 +111,15 @@ async def test_podcast(hass, hass_ws_client, enable_custom_integrations):
     before = len(calls)
     await send(type=f"{DOMAIN}/podcast", podcast="show", skip="pro ")
     assert len(calls) == before + 1  # read again, one request thanks to the marker
+
+    # some shows are listed oldest first: same result, playing order oldest first
+    for total in (6, 130):
+        feed[:] = [episode(n, done=n < total, at=7 if n == total else 0) for n in range(1, total + 1)]
+        result = await send(type=f"{DOMAIN}/podcast", fresh=True, **args)
+        assert [e["name"] for e in result["episodes"]] == [f"Folge {total}"]
+        assert result["position_ms"] == 7
+        feed[:] = [episode(n, done=n < total - 2) for n in range(1, total + 1)]
+        result = await send(type=f"{DOMAIN}/podcast", fresh=True, **args)
+        assert [e["name"] for e in result["episodes"]] == [
+            f"Folge {n}" for n in range(total - 2, total + 1)
+        ]

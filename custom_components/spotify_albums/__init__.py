@@ -31,7 +31,7 @@ from .const import (
     SPOTIFYPLUS,
     VERSION,
 )
-from .podcast import MAX_PAGES, MAX_QUEUE, PAGE, done_block, plan
+from .podcast import MAX_PAGES, MAX_QUEUE, PAGE, done_block, listed_oldest_first, plan
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 # SpotifyPlus: "... (retry-after: 66000 seconds)"
@@ -341,7 +341,7 @@ async def _read_episodes(hass, context, name: str, skip: str, skip_finished: boo
     if not show:
         return None, [], 0
 
-    async def read(offset: int, limit: int) -> dict:
+    async def fetch_page(offset: int, limit: int) -> dict:
         response = await cache.ask(
             "episodes",
             lambda: _call(
@@ -356,9 +356,19 @@ async def _read_episodes(hass, context, name: str, skip: str, skip_finished: boo
         return response["result"]
 
     words = [w.strip().casefold() for w in skip.split(",") if w.strip()]
-    # Spotify lists newest first. The first page also tells how many there are.
-    newest = await read(0, PAGE)
-    total = newest.get("total") or len(newest["items"])
+    # The first page tells how many there are and in which direction they run.
+    first = await fetch_page(0, PAGE)
+    total = first.get("total") or len(first["items"])
+    ascending = listed_oldest_first(first["items"])
+
+    async def read(start: int, limit: int) -> list[dict]:
+        """Read a slice counted from the newest episode, returned newest first."""
+        offset = max(0, total - start - limit) if ascending else start
+        if offset == 0 and limit <= len(first["items"]):
+            items = first["items"][:limit]
+        else:
+            items = (await fetch_page(offset, limit))["items"]
+        return items[::-1] if ascending else items
 
     # Skip the finished block found last time. Counting from the oldest episode
     # stays valid when new ones are published.
@@ -374,7 +384,7 @@ async def _read_episodes(hass, context, name: str, skip: str, skip_finished: boo
     queue, position = [], 0
     for _ in range(MAX_PAGES):
         start = max(0, end - PAGE)
-        chunk = (await read(start, end - start))["items"] if start else newest["items"][:end]
+        chunk = await read(start, end - start)
         if mark and not episodes:
             anchor = chunk[-1] if chunk else {}
             if anchor.get("uri") != mark["uri"] or done_block([anchor], words) != 1:

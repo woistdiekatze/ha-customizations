@@ -19,6 +19,16 @@ def playable(episode: dict, skip: list[str]) -> bool:
     return not any(word in title for word in skip)
 
 
+def listed_oldest_first(episodes: list[dict]) -> bool:
+    """Tell the direction of a show's list; Spotify does not say it.
+
+    Counts neighbouring pairs, so that a pinned trailer does not decide it.
+    """
+    dates = [e.get("release_date") or "" for e in episodes]
+    pairs = [(a, b) for a, b in zip(dates, dates[1:]) if a and b]
+    return sum(a < b for a, b in pairs) > sum(a > b for a, b in pairs)
+
+
 def done_block(oldest_first: list[dict], skip: list[str]) -> int:
     """Count the leading episodes that can never be the start: finished or left out."""
     for i, episode in enumerate(oldest_first):
