@@ -6,7 +6,15 @@ from homeassistant import config_entries
 from homeassistant.core import callback
 from homeassistant.helpers import selector
 
-from .const import CONF_PLAYER, DOMAIN, SPOTIFYPLUS
+from .const import (
+    CONF_ALBUM_DAYS,
+    CONF_PLAYER,
+    CONF_PODCAST_MINUTES,
+    DEFAULT_ALBUM_DAYS,
+    DEFAULT_PODCAST_MINUTES,
+    DOMAIN,
+    SPOTIFYPLUS,
+)
 
 
 def _schema(default: str | None = None) -> vol.Schema:
@@ -17,6 +25,17 @@ def _schema(default: str | None = None) -> vol.Schema:
                 selector.EntitySelectorConfig(domain="media_player", integration=SPOTIFYPLUS)
             )
         }
+    )
+
+
+def _number(low: int, high: int, unit: str):
+    return vol.All(
+        selector.NumberSelector(
+            selector.NumberSelectorConfig(
+                min=low, max=high, mode="box", unit_of_measurement=unit
+            )
+        ),
+        vol.Coerce(int),
     )
 
 
@@ -44,4 +63,16 @@ class SpotifyAlbumsOptionsFlow(config_entries.OptionsFlow):
             return self.async_create_entry(data=user_input)
         entry = self.config_entry
         current = entry.options.get(CONF_PLAYER, entry.data.get(CONF_PLAYER))
-        return self.async_show_form(step_id="init", data_schema=_schema(current))
+        schema = _schema(current).extend(
+            {
+                vol.Required(
+                    CONF_ALBUM_DAYS,
+                    default=entry.options.get(CONF_ALBUM_DAYS, DEFAULT_ALBUM_DAYS),
+                ): _number(1, 365, "d"),
+                vol.Required(
+                    CONF_PODCAST_MINUTES,
+                    default=entry.options.get(CONF_PODCAST_MINUTES, DEFAULT_PODCAST_MINUTES),
+                ): _number(0, 1440, "min"),
+            }
+        )
+        return self.async_show_form(step_id="init", data_schema=schema)

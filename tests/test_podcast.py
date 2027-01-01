@@ -56,6 +56,12 @@ async def test_podcast(hass, hass_ws_client, enable_custom_integrations):
     assert [e["name"] for e in result["episodes"]] == ["Folge 3", "Folge 6"]
     assert result["position_ms"] == 120000
 
+    before = len(calls)
+    await send(type=f"{DOMAIN}/podcast", podcast="show", skip="pro ")
+    assert len(calls) == before  # from memory
+    await send(type=f"{DOMAIN}/podcast", podcast="show", skip="pro ", fresh=True)
+    assert len(calls) == before + 1
+
     await send(type=f"{DOMAIN}/podcast_play", podcast="show", skip="pro ")
     assert calls[-1][1]["uris"] == "spotify:episode:3,spotify:episode:6"
     assert calls[-1][1]["position_ms"] == 120000
@@ -66,3 +72,15 @@ async def test_podcast(hass, hass_ws_client, enable_custom_integrations):
     result = await send(type=f"{DOMAIN}/podcast", podcast="show", skip="pro ")
     assert [e["name"] for e in result["episodes"]] == ["Folge 6"]
     assert result["position_ms"] == 0
+
+    # cache time 0 switches it off
+    entry = hass.config_entries.async_entries(DOMAIN)[0]
+    options = await hass.config_entries.options.async_init(entry.entry_id)
+    done = await hass.config_entries.options.async_configure(
+        options["flow_id"],
+        {"player": "media_player.spotifyplus_a", "album_cache_days": 30, "podcast_cache_minutes": 0},
+    )
+    assert done["data"]["album_cache_days"] == 30
+    before = len(calls)
+    await send(type=f"{DOMAIN}/podcast", podcast="show", skip="pro ")
+    assert len(calls) == before + 1

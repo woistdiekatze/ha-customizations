@@ -38,7 +38,7 @@ async def test_flow_and_commands(hass, hass_ws_client, enable_custom_integration
     )
     assert await async_setup_component(hass, "http", {})
     from custom_components.spotify_albums import AlbumCache
-    from custom_components.spotify_albums.const import CACHE_SECONDS
+    CACHE_SECONDS = 7 * 86400
 
     flow = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
     assert flow["type"] == "form"
@@ -145,7 +145,7 @@ async def test_flow_and_commands(hass, hass_ws_client, enable_custom_integration
     entry = hass.config_entries.async_entries(DOMAIN)[0]
     options = await hass.config_entries.options.async_init(entry.entry_id)
     await hass.config_entries.options.async_configure(
-        options["flow_id"], {"player": "media_player.spotifyplus_b"}
+        options["flow_id"], {"player": "media_player.spotifyplus_b", "album_cache_days": 7, "podcast_cache_minutes": 30}
     )
     await send(type=f"{DOMAIN}/play", uri="spotify:album:9")
     assert calls[-1][1]["entity_id"] == "media_player.spotifyplus_b"

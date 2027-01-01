@@ -54,7 +54,9 @@ class SpotifyPodcastCard extends HTMLElement {
           color: var(--primary-text-color); }
         button { font: inherit; cursor: pointer; padding: 8px 12px; border: 0; border-radius: 8px;
           background: var(--primary-color); color: var(--text-primary-color); }
-        .play { width: 100%; display: flex; align-items: center; justify-content: center; gap: 4px; }
+        .row { display: flex; gap: 8px; }
+        .refresh { background: var(--secondary-background-color); color: var(--primary-text-color); }
+        .play { flex: 1; display: flex; align-items: center; justify-content: center; gap: 4px; }
         .status { margin: 8px 0; color: var(--secondary-text-color); }
         ol { max-height: 320px; overflow: auto; padding-left: 24px; margin: 8px 0 0; }
         small { color: var(--secondary-text-color); }
@@ -62,7 +64,10 @@ class SpotifyPodcastCard extends HTMLElement {
       <ha-card>
         <form><input placeholder="Podcast" aria-label="Podcast"><button>Search</button></form>
         <div class="status" role="status"></div>
-        <button class="play"><ha-icon icon="mdi:play"></ha-icon><span>Play</span></button>
+        <div class="row">
+          <button class="play"><ha-icon icon="mdi:play"></ha-icon><span>Play</span></button>
+          <button class="refresh" aria-label="Refresh"><ha-icon icon="mdi:refresh"></ha-icon></button>
+        </div>
         <ol></ol>
       </ha-card>`;
     this.shadowRoot.querySelector("form").addEventListener("submit", (ev) => {
@@ -70,6 +75,8 @@ class SpotifyPodcastCard extends HTMLElement {
       this._load(this.shadowRoot.querySelector("input").value.trim());
     });
     this.shadowRoot.querySelector(".play").addEventListener("click", () => this._play());
+    this.shadowRoot.querySelector(".refresh")
+      .addEventListener("click", () => this._load(this._name, true));
   }
 
   _status(text) { this.shadowRoot.querySelector(".status").textContent = text; }
@@ -77,7 +84,7 @@ class SpotifyPodcastCard extends HTMLElement {
   _clear() {
     this._request = (this._request || 0) + 1; // drop results still on the way
     this._status("");
-    this.shadowRoot.querySelector(".play").style.display = "none";
+    this.shadowRoot.querySelector(".row").style.display = "none";
     this.shadowRoot.querySelector("ol").replaceChildren();
   }
 
@@ -85,7 +92,7 @@ class SpotifyPodcastCard extends HTMLElement {
     return { type: `spotify_albums/${type}`, podcast: this._name, skip: this._config.skip || "" };
   }
 
-  async _load(name) {
+  async _load(name, fresh = false) {
     if (!name) return;
     this._clear();
     this._name = name;
@@ -96,14 +103,15 @@ class SpotifyPodcastCard extends HTMLElement {
     const request = this._request;
     this._status("Searching…");
     try {
-      const result = await this._hass.callWS(this._message("podcast"));
+      const result = await this._hass.callWS({ ...this._message("podcast"), fresh });
       if (request !== this._request) return;
       if (!result.show) return this._status("No podcast found");
+      this.shadowRoot.querySelector(".row").style.display = "";
+      this.shadowRoot.querySelector(".play").style.display = result.episodes.length ? "" : "none";
       if (!result.episodes.length) return this._status(`${result.show}: nothing new`);
       const minute = Math.floor(result.position_ms / 60000);
       this._status(`${result.show}: ${result.episodes.length} to play` +
         (result.position_ms ? `, resumes at minute ${minute}` : ""));
-      this.shadowRoot.querySelector(".play").style.display = "";
       this.shadowRoot.querySelector("ol").replaceChildren(...result.episodes.map((episode) => {
         const item = document.createElement("li");
         const date = document.createElement("small");
