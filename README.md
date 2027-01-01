@@ -40,7 +40,7 @@ If only the album list is blocked, the card looks the albums up through Spotify 
 
 Add card → **Spotify Podcast**. Search a podcast, or enter a **Fixed podcast** in the card editor.
 
-It takes the newest episode you finished or started and plays everything after it, oldest first (up to 50). A started episode is resumed. Episodes Spotify reports as not playable are left out. If subscriber episodes still show up, put words from their titles in **Skip titles containing** (comma separated).
+It starts at the oldest episode you have not finished (resuming it if started) and plays on towards the newest, up to 50. Turn on **Skip already finished episodes** to leave out finished ones further along. Episodes Spotify reports as not playable are left out. If subscriber episodes still show up, put words from their titles in **Skip titles containing** (comma separated).
 
 Pressing Play replaces what is playing and turns shuffle off. The episode list is kept for 30 minutes; the refresh button and Play always read it fresh.
 

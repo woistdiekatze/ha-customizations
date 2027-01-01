@@ -6,11 +6,13 @@ class SpotifyPodcastCard extends HTMLElement {
     const labels = {
       podcast: "Fixed podcast (empty = search box)",
       skip: "Skip titles containing (comma separated)",
+      skip_finished: "Skip already finished episodes",
     };
     return {
       schema: [
         { name: "podcast", selector: { text: {} } },
         { name: "skip", selector: { text: {} } },
+        { name: "skip_finished", selector: { boolean: {} } },
       ],
       computeLabel: (field) => labels[field.name],
     };
@@ -20,7 +22,7 @@ class SpotifyPodcastCard extends HTMLElement {
     this._config = config || {};
     if (!this.shadowRoot) this._build();
     const fixed = String(this._config.podcast || "").trim();
-    const key = JSON.stringify([fixed, this._config.skip || ""]);
+    const key = JSON.stringify([fixed, this._config.skip || "", Boolean(this._config.skip_finished)]);
     this.shadowRoot.querySelector("form").style.display = fixed ? "none" : "";
     if (key === this._key) return;
     const first = this._key === undefined;
@@ -89,7 +91,8 @@ class SpotifyPodcastCard extends HTMLElement {
   }
 
   _message(type) {
-    return { type: `spotify_albums/${type}`, podcast: this._name, skip: this._config.skip || "" };
+    return { type: `spotify_albums/${type}`, podcast: this._name, skip: this._config.skip || "",
+      skip_finished: Boolean(this._config.skip_finished) };
   }
 
   async _load(name, fresh = false) {
@@ -141,6 +144,6 @@ if (!customElements.get("spotify-podcast-card")) {
   window.customCards.push({
     type: "spotify-podcast-card",
     name: "Spotify Podcast",
-    description: "Continue a podcast with the episodes after the last one you heard",
+    description: "Play a podcast from the oldest unfinished episode",
   });
 }
