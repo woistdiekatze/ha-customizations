@@ -10,3 +10,7 @@ Requires [SpotifyPlus](https://github.com/thlucas1/homeassistantcomponent_spotif
 4. Reload the browser, edit a dashboard, Add card → **Spotify Albums**.
 
 To change the player later: the integration's **Configure** button.
+
+## YAML examples
+
+`examples/` holds the earlier YAML-only versions (SpotifyPlus and Music Assistant). They are not needed with the integration.
