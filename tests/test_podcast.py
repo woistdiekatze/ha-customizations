@@ -80,6 +80,24 @@ async def test_podcast(hass, hass_ws_client, enable_custom_integrations):
     assert result["episodes"][0]["name"] == "Folge 100"
     assert len(result["episodes"]) == 21
 
+    # the finished block (1..99) was remembered: only the newest page is read
+    before = len(calls)
+    result = await send(type=f"{DOMAIN}/podcast", fresh=True, **args)
+    assert result["episodes"][0]["name"] == "Folge 100"
+    assert len(calls) == before + 1
+
+    # finishing more moves the marker, new episodes do not disturb it
+    feed[:] = [episode(n, done=n < 110) for n in range(125, 0, -1)]
+    result = await send(type=f"{DOMAIN}/podcast", fresh=True, **args)
+    assert result["episodes"][0]["name"] == "Folge 110"
+
+    # an episode vanishing from the feed is noticed: full read again
+    feed[:] = [e for e in feed if e["name"] != "Folge 5"]
+    before = len(calls)
+    result = await send(type=f"{DOMAIN}/podcast", fresh=True, **args)
+    assert result["episodes"][0]["name"] == "Folge 110"
+    assert len(calls) > before + 2
+
     # cache time 0 switches it off
     entry = hass.config_entries.async_entries(DOMAIN)[0]
     options = await hass.config_entries.options.async_init(entry.entry_id)
@@ -90,4 +108,4 @@ async def test_podcast(hass, hass_ws_client, enable_custom_integrations):
     assert done["data"]["album_cache_days"] == 30
     before = len(calls)
     await send(type=f"{DOMAIN}/podcast", podcast="show", skip="pro ")
-    assert len(calls) == before + 3  # read again: three requests for 120 episodes
+    assert len(calls) == before + 1  # read again, one request thanks to the marker

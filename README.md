@@ -44,6 +44,8 @@ It starts at the oldest episode you have not finished (resuming it if started) a
 
 Pressing Play replaces what is playing and turns shuffle off. The episode list is kept for 30 minutes; the refresh button and Play always read it fresh.
 
+The card remembers where your finished episodes end and reads only from there on. It reads everything again after 30 days (configurable). Until then, an older episode you mark as unplayed is not noticed.
+
 ## Settings
 
 The integration's **Configure** button changes the player, the album cache time (days) and the podcast cache time (minutes, 0 = off).

@@ -19,6 +19,14 @@ def playable(episode: dict, skip: list[str]) -> bool:
     return not any(word in title for word in skip)
 
 
+def done_block(oldest_first: list[dict], skip: list[str]) -> int:
+    """Count the leading episodes that can never be the start: finished or left out."""
+    for i, episode in enumerate(oldest_first):
+        if playable(episode, skip) and not _position(episode)[0]:
+            return i
+    return len(oldest_first)
+
+
 def plan(
     newest_first: list[dict], skip: list[str], skip_finished: bool
 ) -> tuple[list[dict], int]:
