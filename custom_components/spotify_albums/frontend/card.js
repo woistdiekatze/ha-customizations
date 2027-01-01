@@ -46,6 +46,8 @@ class SpotifyAlbumsCard extends HTMLElement {
           color: var(--primary-text-color); }
         button { font: inherit; cursor: pointer; padding: 8px 12px; border: 0; border-radius: 8px;
           background: var(--primary-color); color: var(--text-primary-color); }
+        button.append { background: var(--secondary-background-color);
+          color: var(--primary-text-color); }
         .status { margin: 8px 0; color: var(--secondary-text-color); }
         .grid { display: grid; gap: 12px;
           grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
@@ -122,7 +124,7 @@ class SpotifyAlbumsCard extends HTMLElement {
     cover.addEventListener("click", () => this._send("play", album));
     const row = el("div", "row");
     for (const [label, action, icon] of [["Play", "play", "mdi:play"], ["Add", "append", "mdi:playlist-plus"]]) {
-      const button = el("button");
+      const button = el("button", action);
       const symbol = el("ha-icon");
       symbol.setAttribute("icon", icon);
       button.append(symbol, el("span", "", label));
