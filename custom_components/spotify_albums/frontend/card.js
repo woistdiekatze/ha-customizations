@@ -22,7 +22,8 @@ class SpotifyAlbumsCard extends HTMLElement {
           background: var(--divider-color); }
         .name { flex: 1; }
         .row { display: flex; gap: 6px; }
-        .row button { flex: 1; }
+        .row button { flex: 1; display: flex; align-items: center; justify-content: center;
+          gap: 4px; }
       </style>
       <ha-card>
         <form><input placeholder="Artist" aria-label="Artist"><button>Search</button></form>
@@ -81,8 +82,11 @@ class SpotifyAlbumsCard extends HTMLElement {
     if (album.image) { cover.src = album.image; cover.alt = album.name; }
     cover.addEventListener("click", () => this._send("play", album));
     const row = el("div", "row");
-    for (const [label, action] of [["Play", "play"], ["Add", "append"]]) {
-      const button = el("button", "", label);
+    for (const [label, action, icon] of [["Play", "play", "mdi:play"], ["Add", "append", "mdi:playlist-plus"]]) {
+      const button = el("button");
+      const symbol = el("ha-icon");
+      symbol.setAttribute("icon", icon);
+      button.append(symbol, el("span", "", label));
       button.addEventListener("click", () => this._send(action, album));
       row.append(button);
     }
