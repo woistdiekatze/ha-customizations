@@ -81,7 +81,7 @@ async def ws_search(hass, connection, msg):
             "get_artist_albums",
             artist_id=artist["id"],
             include_groups="album",
-            limit_total=50,
+            limit_total=9999,  # SpotifyPlus pages through all results
             sort_result=True,
         )
         return {
@@ -127,7 +127,7 @@ async def ws_queue(hass, connection, msg):
             context,
             "get_album_tracks",
             album_id=msg["uri"].split(":")[-1],
-            limit_total=100,
+            limit_total=9999,
         )
         uris = ",".join(t["uri"] for t in tracks["result"]["items"])
         await _call(hass, context, "add_player_queue_items", response=False, uris=uris)

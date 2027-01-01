@@ -42,6 +42,7 @@ async def test_flow_and_commands(hass, hass_ws_client, enable_custom_integration
 
     result = await send(type=f"{DOMAIN}/search", artist="abba")
     assert result["albums"][0]["uri"] == "spotify:album:9"
+    assert calls[-1][1]["limit_total"] == 9999
     await send(type=f"{DOMAIN}/play", uri="spotify:album:9")
     assert "device_id" not in calls[-1][1]
     await send(type=f"{DOMAIN}/queue", uri="spotify:album:9")
