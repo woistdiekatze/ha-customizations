@@ -9,7 +9,24 @@ Requires [SpotifyPlus](https://github.com/thlucas1/homeassistantcomponent_spotif
 3. Settings → Devices & services → Add integration → **Spotify Albums**, choose the SpotifyPlus player.
 4. Reload the browser, edit a dashboard, Add card → **Spotify Albums**.
 
-For a card without search box, enter a **Fixed artist** in the card editor.
+## Fixed artist (card without search box)
+
+1. Edit a dashboard → **Add card** → **Spotify Albums**.
+2. Enter the artist name in **Fixed artist (empty = search box)** and save.
+
+The card loads that artist's albums by itself. Add one card per artist.
+To get the search box back, clear the field.
+
+The same in YAML (card → **Show code editor**):
+
+```yaml
+type: custom:spotify-albums-card
+artist: ABBA
+```
+
+The best match for the name is used, so write it as Spotify does.
+
+## Settings
 
 To change the player later: the integration's **Configure** button.
 
