@@ -1,0 +1,102 @@
+# Save as /config/packages/albums.yaml
+# Needs: SpotifyPlus (HACS). Music Assistant is NOT needed.
+# EDIT one line: the SpotifyPlus entity below (marked <-)
+
+input_text:
+  sp_artist:
+    name: Artist
+    icon: mdi:account-music
+
+template:
+  - triggers:
+      - trigger: state
+        entity_id: input_text.sp_artist
+    actions:
+      - variables:
+          artist: "{{ states('input_text.sp_artist') | trim }}"
+          albums: []
+          found: ""
+      - if:
+          - condition: template
+            value_template: "{{ artist != '' }}"
+        then:
+          - action: spotifyplus.search_artists
+            data:
+              entity_id: &spotify media_player.spotifyplus_yourname   # <- EDIT
+              criteria: "{{ artist }}"
+              limit: 5
+            response_variable: search
+          - if:
+              - condition: template
+                value_template: "{{ search.result['items'] | count > 0 }}"
+            then:
+              - variables:
+                  match: >
+                    {% set all = search.result['items'] %}
+                    {% set exact = all | selectattr('name', 'eq', artist) | list %}
+                    {{ (exact or all) | first }}
+              - action: spotifyplus.get_artist_albums
+                data:
+                  entity_id: *spotify
+                  artist_id: "{{ match.id }}"
+                  include_groups: album      # or: album,single,compilation
+                  limit_total: 50
+                  sort_result: true
+                response_variable: found_albums
+              - variables:
+                  found: "{{ match.name }}"
+                  albums: >
+                    {% set ns = namespace(list=[]) %}
+                    {% for a in found_albums.result['items'] %}
+                      {% set ns.list = ns.list + [{
+                           'name': a.name,
+                           'uri': a.uri,
+                           'image': a.image_url or ''
+                         }] %}
+                    {% endfor %}
+                    {{ ns.list }}
+    sensor:
+      - name: Spotify artist albums
+        unique_id: sp_artist_albums
+        default_entity_id: sensor.sp_artist_albums
+        state: "{{ albums | count }}"
+        attributes:
+          artist: "{{ found }}"
+          albums: "{{ albums }}"
+
+script:
+  sp_album_play:
+    alias: Play album on active Spotify device
+    fields:
+      uri:
+        required: true
+    sequence:
+      # no device_id: playback stays on the device that is active now
+      - action: spotifyplus.player_media_play_context
+        data:
+          entity_id: *spotify
+          context_uri: "{{ uri }}"
+
+  sp_album_queue:
+    alias: Add album to Spotify queue
+    mode: queued
+    fields:
+      uri:
+        required: true
+    sequence:
+      # Spotify can only queue tracks, so fetch the album's tracks first
+      - action: spotifyplus.get_album_tracks
+        data:
+          entity_id: *spotify
+          album_id: "{{ uri.split(':') | last }}"
+          limit_total: 100
+        response_variable: tracks
+      - action: spotifyplus.add_player_queue_items
+        data:
+          entity_id: *spotify
+          uris: "{{ tracks.result['items'] | map(attribute='uri') | join(',') }}"
+
+recorder:
+  exclude:
+    entities:
+      - sensor.sp_artist_albums
