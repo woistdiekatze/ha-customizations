@@ -40,7 +40,7 @@ template:
                   entity_id: *spotify
                   artist_id: "{{ match.id }}"
                   include_groups: album      # or: album,single,compilation
-                  limit_total: 50
+                  limit_total: 9999
                   sort_result: true
                 response_variable: found_albums
               - variables:
@@ -78,23 +78,41 @@ script:
           context_uri: "{{ uri }}"
 
   sp_album_queue:
-    alias: Add album to Spotify queue
+    alias: Append album to the current playlist
     mode: queued
     fields:
       uri:
         required: true
     sequence:
-      # Spotify can only queue tracks, so fetch the album's tracks first
+      - action: spotifyplus.get_player_playback_state
+        data:
+          entity_id: *spotify
+        response_variable: state
+      - variables:
+          context: "{{ state.result.context or {} }}"
+      - if:
+          - condition: template
+            value_template: "{{ context.get('type') != 'playlist' }}"
+        then:
+          - stop: Spotify is not playing a playlist right now
+            error: true
       - action: spotifyplus.get_album_tracks
         data:
           entity_id: *spotify
           album_id: "{{ uri.split(':') | last }}"
-          limit_total: 100
+          limit_total: 9999
         response_variable: tracks
-      - action: spotifyplus.add_player_queue_items
-        data:
-          entity_id: *spotify
-          uris: "{{ tracks.result['items'] | map(attribute='uri') | join(',') }}"
+      # Spotify takes max. 100 items per request; no position = at the end
+      - repeat:
+          for_each: >
+            {{ tracks.result['items'] | map(attribute='uri') | list
+               | batch(100) | map('join', ',') | list }}
+          sequence:
+            - action: spotifyplus.playlist_items_add
+              data:
+                entity_id: *spotify
+                playlist_id: "{{ context.uri.split(':') | last }}"
+                uris: "{{ repeat.item }}"
 
 recorder:
   exclude:
