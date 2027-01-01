@@ -34,6 +34,8 @@ Album lists are kept for 7 days, also across restarts, to save Spotify quota. A 
 
 If Spotify answers a search with a retry time, no further searches are sent until then, also after a restart. Cached artists still load. To lift it by hand, delete `.storage/spotify_albums.lockout` and restart.
 
+If only the album list is blocked, the card looks the albums up through Spotify search instead (first 100 hits, marked "may be incomplete"). That result is replaced by the full list after the lockout.
+
 ## Settings
 
 To change the player later: the integration's **Configure** button.

@@ -17,30 +17,60 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
-from .const import CACHE_SECONDS, CARD_URL, CONF_PLAYER, DOMAIN, SPOTIFYPLUS, VERSION
+from .const import (
+    CACHE_SECONDS,
+    CARD_URL,
+    CONF_PLAYER,
+    DOMAIN,
+    SEARCH_FALLBACK_LIMIT,
+    SPOTIFYPLUS,
+    VERSION,
+)
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 # SpotifyPlus: "... (retry-after: 66000 seconds)"
 RETRY_AFTER = re.compile(r"retry\D{0,12}?(\d+)\s*sec", re.IGNORECASE)
 
 
-def _locked_out(until: float) -> HomeAssistantError:
-    when = dt_util.as_local(dt_util.utc_from_timestamp(until))
-    return HomeAssistantError(
-        f"Spotify quota exceeded. Try again after {when:%d.%m. %H:%M}."
-    )
+class LockedOut(HomeAssistantError):
+    """Spotify refuses this kind of request until a given time."""
+
+    def __init__(self, until: float) -> None:
+        when = dt_util.as_local(dt_util.utc_from_timestamp(until))
+        super().__init__(f"Spotify quota exceeded. Try again after {when:%d.%m. %H:%M}.")
+        self.until = until
+
+
+def _expires(entry: dict) -> float:
+    # entries written by 0.4.x only carry the time they were stored
+    return entry.get("expires", entry.get("time", 0) + CACHE_SECONDS)
 
 
 class AlbumCache:
-    """Keep search results on disk, so a dashboard view costs no Spotify quota."""
+    """Keep results on disk and remember lockouts, to save Spotify quota."""
 
     def __init__(self, hass: HomeAssistant) -> None:
         self._store = Store(hass, 1, f"{DOMAIN}.albums")
         self._data: dict | None = None
         self._lockout = Store(hass, 1, f"{DOMAIN}.lockout")
-        self._until: float | None = None
+        self._until: dict | None = None
         # Two cards asking at once must not both go to Spotify.
         self._lock = asyncio.Lock()
+
+    async def ask(self, bucket: str, request):
+        """Run a request unless Spotify has locked its quota bucket."""
+        if self._until is None:
+            self._until = await self._lockout.async_load() or {}
+        if time.time() < self._until.get(bucket, 0):
+            raise LockedOut(self._until[bucket])
+        try:
+            return await request()
+        except Exception as err:
+            if not (match := RETRY_AFTER.search(str(err))):
+                raise
+            self._until[bucket] = time.time() + int(match[1])
+            await self._lockout.async_save(self._until)
+            raise LockedOut(self._until[bucket]) from err
 
     async def get(self, key: str, fetch) -> dict:
         async with self._lock:
@@ -48,26 +78,15 @@ class AlbumCache:
                 self._data = await self._store.async_load() or {}
             now = time.time()
             hit = self._data.get(key)
-            if hit and now - hit["time"] < CACHE_SECONDS:
+            if hit and now < _expires(hit):
                 return hit["result"]
-            if self._until is None:
-                self._until = (await self._lockout.async_load() or {}).get("until", 0)
-            if now < self._until:
-                raise _locked_out(self._until)
-            try:
-                result = await fetch()
-            except Exception as err:
-                if not (match := RETRY_AFTER.search(str(err))):
-                    raise
-                # Remember it, so no card asks again before Spotify allows it.
-                self._until = now + int(match[1])
-                await self._lockout.async_save({"until": self._until})
-                raise _locked_out(self._until) from err
-            if result["albums"]:
+            result, expires = await fetch()
+            if result["albums"] or result.get("partial"):
                 self._data = {
-                    k: v for k, v in self._data.items() if now - v["time"] < CACHE_SECONDS
+                    k: v for k, v in self._data.items() if now < _expires(v)
                 }
-                self._data[key] = {"time": now, "result": result}
+                expires = expires or now + CACHE_SECONDS
+                self._data[key] = {"expires": expires, "result": result}
                 await self._store.async_save(self._data)
             return result
 
@@ -124,30 +143,65 @@ async def ws_search(hass, connection, msg):
     name = msg["artist"].strip()
 
     async def fetch():
+        """Return the result and, if it is only a stopgap, when it expires."""
         context = connection.context(msg)
-        found = await _call(hass, context, "search_artists", criteria=name, limit=5)
+        cache = hass.data[DOMAIN]
+        found = await cache.ask(
+            "search",
+            lambda: _call(hass, context, "search_artists", criteria=name, limit=5),
+        )
         artists = found["result"]["items"]
         if not artists:
-            return {"artist": None, "albums": []}
+            return {"artist": None, "albums": []}, None
         artist = next(
             (a for a in artists if a["name"].casefold() == name.casefold()), artists[0]
         )
-        albums = await _call(
-            hass,
-            context,
-            "get_artist_albums",
-            artist_id=artist["id"],
-            include_groups="album",
-            limit_total=9999,  # SpotifyPlus pages through all results
-            sort_result=True,
-        )
+        expires = None
+        try:
+            response = await cache.ask(
+                "albums",
+                lambda: _call(
+                    hass,
+                    context,
+                    "get_artist_albums",
+                    artist_id=artist["id"],
+                    include_groups="album",
+                    limit_total=9999,  # SpotifyPlus pages through all results
+                    sort_result=True,
+                ),
+            )
+            albums = response["result"]["items"]
+        except LockedOut as locked:
+            # The album list is blocked; search has its own quota.
+            expires = locked.until
+            query = artist["name"].replace('"', "")
+            response = await cache.ask(
+                "search",
+                lambda: _call(
+                    hass,
+                    context,
+                    "search_albums",
+                    criteria=f'artist:"{query}"',
+                    limit_total=SEARCH_FALLBACK_LIMIT,
+                ),
+            )
+            albums = sorted(
+                (
+                    a
+                    for a in response["result"]["items"]
+                    if a.get("album_type") == "album"
+                    and any(x["id"] == artist["id"] for x in a.get("artists", []))
+                ),
+                key=lambda a: a["name"].casefold(),
+            )
         return {
             "artist": artist["name"],
+            "partial": expires is not None,
             "albums": [
                 {"name": a["name"], "uri": a["uri"], "image": a.get("image_url")}
-                for a in albums["result"]["items"]
+                for a in albums
             ],
-        }
+        }, expires
 
     async def job():
         # _player() fails here if the integration is not set up, cached or not.

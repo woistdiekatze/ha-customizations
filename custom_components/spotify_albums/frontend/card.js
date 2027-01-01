@@ -90,7 +90,8 @@ class SpotifyAlbumsCard extends HTMLElement {
     try {
       const result = await this._hass.callWS({ type: "spotify_albums/search", artist });
       if (request !== this._request) return; // a newer search is running
-      this._status(result.artist ? `${result.artist}: ${result.albums.length} albums` : "No artist found");
+      this._status(result.artist ? `${result.artist}: ${result.albums.length} albums` +
+          (result.partial ? " (via search, may be incomplete)" : "") : "No artist found");
       this.shadowRoot.querySelector(".grid")
         .replaceChildren(...result.albums.map((a) => this._album(a)));
     } catch (err) {

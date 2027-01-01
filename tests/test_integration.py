@@ -93,6 +93,42 @@ async def test_flow_and_commands(hass, hass_ws_client, enable_custom_integration
     assert len(attempts) == 1
     await send(type=f"{DOMAIN}/search", artist="abba")  # cache still works
 
+    # Now only the album list is blocked: fall back to search.
+    hass.data[DOMAIN] = AlbumCache(hass)
+    await hass.data[DOMAIN]._lockout.async_remove()
+    fake("search_artists", [{"id": "2", "name": "Queen"}])
+    hit = {"album_type": "album", "artists": [{"id": "2"}], "image_url": None}
+    fake(
+        "search_albums",
+        [
+            {**hit, "name": "Jazz", "uri": "spotify:album:j"},
+            {**hit, "name": "Single", "uri": "spotify:album:s", "album_type": "single"},
+            {**hit, "name": "Other", "uri": "spotify:album:o", "artists": [{"id": "3"}]},
+        ],
+    )
+
+    async def albums_limited(call):
+        attempts.append(1)
+        raise HomeAssistantError("Too many requests (retry-after: 600 seconds)")
+
+    hass.services.async_register(
+        "spotifyplus", "get_artist_albums", albums_limited,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    attempts.clear()
+    partial = await send(type=f"{DOMAIN}/search", artist="Queen")
+    assert partial["partial"] and [a["name"] for a in partial["albums"]] == ["Jazz"]
+    before = len(calls)
+    assert await send(type=f"{DOMAIN}/search", artist="queen") == partial
+    assert len(calls) == before
+
+    # after the lockout the full list replaces the stopgap
+    fake("get_artist_albums", [{"name": "Innuendo", "uri": "spotify:album:i"}])
+    with patch("time.time", return_value=time.time() + 601):
+        full = await send(type=f"{DOMAIN}/search", artist="Queen")
+    assert not full["partial"] and full["albums"][0]["name"] == "Innuendo"
+    assert len(attempts) == 1
+
     await send(type=f"{DOMAIN}/play", uri="spotify:album:9")
     assert "device_id" not in calls[-1][1]
     await send(type=f"{DOMAIN}/append", uri="spotify:album:9")
