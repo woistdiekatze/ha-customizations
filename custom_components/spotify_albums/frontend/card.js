@@ -1,9 +1,41 @@
 class SpotifyAlbumsCard extends HTMLElement {
   static getStubConfig() { return {}; }
 
+  // Card editor in the UI: leave "artist" empty to get the search box.
+  static getConfigForm() {
+    return {
+      schema: [{ name: "artist", selector: { text: {} } }],
+      computeLabel: () => "Fixed artist (empty = search box)",
+    };
+  }
+
   setConfig(config) {
     this._config = config || {};
-    if (this.shadowRoot) return;
+    if (!this.shadowRoot) this._build();
+    this._applyArtist();
+  }
+
+  _applyArtist() {
+    const artist = String(this._config.artist || "").trim();
+    this.shadowRoot.querySelector("form").style.display = artist ? "none" : "";
+    if (artist === this._fixed) return;
+    const first = this._fixed === undefined;
+    this._fixed = artist;
+    clearTimeout(this._timer);
+    this._request = (this._request || 0) + 1; // drop results still on the way
+    this._status("");
+    this.shadowRoot.querySelector(".grid").replaceChildren();
+    // wait while the name is being typed in the card editor
+    if (artist) this._timer = setTimeout(() => this._load(), first ? 0 : 800);
+  }
+
+  _load() {
+    // without hass yet, "set hass" calls this again
+    if (this._hass && this._fixed) this._search(this._fixed);
+    else this._waiting = Boolean(this._fixed);
+  }
+
+  _build() {
     this.attachShadow({ mode: "open" });
     this.shadowRoot.innerHTML = `
       <style>
@@ -36,7 +68,13 @@ class SpotifyAlbumsCard extends HTMLElement {
     });
   }
 
-  set hass(hass) { this._hass = hass; }
+  set hass(hass) {
+    this._hass = hass;
+    if (this._waiting) {
+      this._waiting = false;
+      this._load();
+    }
+  }
 
   getCardSize() { return 8; }
 

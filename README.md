@@ -9,6 +9,8 @@ Requires [SpotifyPlus](https://github.com/thlucas1/homeassistantcomponent_spotif
 3. Settings → Devices & services → Add integration → **Spotify Albums**, choose the SpotifyPlus player.
 4. Reload the browser, edit a dashboard, Add card → **Spotify Albums**.
 
+For a card without search box, enter a **Fixed artist** in the card editor.
+
 To change the player later: the integration's **Configure** button.
 
 ## YAML examples
