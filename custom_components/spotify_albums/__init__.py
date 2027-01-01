@@ -2,6 +2,7 @@
 
 import asyncio
 from pathlib import Path
+import re
 import time
 
 import voluptuous as vol
@@ -14,10 +15,20 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.storage import Store
+from homeassistant.util import dt as dt_util
 
 from .const import CACHE_SECONDS, CARD_URL, CONF_PLAYER, DOMAIN, SPOTIFYPLUS, VERSION
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+# SpotifyPlus: "... (retry-after: 66000 seconds)"
+RETRY_AFTER = re.compile(r"retry\D{0,12}?(\d+)\s*sec", re.IGNORECASE)
+
+
+def _locked_out(until: float) -> HomeAssistantError:
+    when = dt_util.as_local(dt_util.utc_from_timestamp(until))
+    return HomeAssistantError(
+        f"Spotify quota exceeded. Try again after {when:%d.%m. %H:%M}."
+    )
 
 
 class AlbumCache:
@@ -26,6 +37,8 @@ class AlbumCache:
     def __init__(self, hass: HomeAssistant) -> None:
         self._store = Store(hass, 1, f"{DOMAIN}.albums")
         self._data: dict | None = None
+        self._lockout = Store(hass, 1, f"{DOMAIN}.lockout")
+        self._until: float | None = None
         # Two cards asking at once must not both go to Spotify.
         self._lock = asyncio.Lock()
 
@@ -37,7 +50,19 @@ class AlbumCache:
             hit = self._data.get(key)
             if hit and now - hit["time"] < CACHE_SECONDS:
                 return hit["result"]
-            result = await fetch()
+            if self._until is None:
+                self._until = (await self._lockout.async_load() or {}).get("until", 0)
+            if now < self._until:
+                raise _locked_out(self._until)
+            try:
+                result = await fetch()
+            except Exception as err:
+                if not (match := RETRY_AFTER.search(str(err))):
+                    raise
+                # Remember it, so no card asks again before Spotify allows it.
+                self._until = now + int(match[1])
+                await self._lockout.async_save({"until": self._until})
+                raise _locked_out(self._until) from err
             if result["albums"]:
                 self._data = {
                     k: v for k, v in self._data.items() if now - v["time"] < CACHE_SECONDS

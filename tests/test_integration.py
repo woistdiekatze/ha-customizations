@@ -4,6 +4,7 @@ import time
 from unittest.mock import patch
 
 from homeassistant.core import SupportsResponse
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.setup import async_setup_component
 
 DOMAIN = "spotify_albums"
@@ -68,6 +69,29 @@ async def test_flow_and_commands(hass, hass_ws_client, enable_custom_integration
     with patch("time.time", return_value=time.time() + CACHE_SECONDS + 1):
         await send(type=f"{DOMAIN}/search", artist="abba")
     assert len(calls) == before + 2
+
+    attempts = []
+
+    async def limited(call):
+        attempts.append(1)
+        raise HomeAssistantError("Too many requests QUOTA_EXCEEDED (retry-after: 600 seconds)")
+
+    hass.services.async_register(
+        "spotifyplus", "search_artists", limited, supports_response=SupportsResponse.OPTIONAL
+    )
+
+    async def refused(artist):
+        await ws.send_json_auto_id({"type": f"{DOMAIN}/search", "artist": artist})
+        reply = await ws.receive_json()
+        assert not reply["success"]
+        assert "Try again after" in reply["error"]["message"]
+
+    await refused("Queen")
+    await refused("Kiss")
+    hass.data[DOMAIN] = AlbumCache(hass)  # restart
+    await refused("Queen")
+    assert len(attempts) == 1
+    await send(type=f"{DOMAIN}/search", artist="abba")  # cache still works
 
     await send(type=f"{DOMAIN}/play", uri="spotify:album:9")
     assert "device_id" not in calls[-1][1]

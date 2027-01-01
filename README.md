@@ -30,6 +30,10 @@ The best match for the name is used, so write it as Spotify does.
 
 Album lists are kept for 7 days, also across restarts, to save Spotify quota. A new release can take that long to show up. To refresh sooner, delete `.storage/spotify_albums.albums` and restart.
 
+## Quota lockout
+
+If Spotify answers a search with a retry time, no further searches are sent until then, also after a restart. Cached artists still load. To lift it by hand, delete `.storage/spotify_albums.lockout` and restart.
+
 ## Settings
 
 To change the player later: the integration's **Configure** button.
