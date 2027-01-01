@@ -26,6 +26,7 @@ from .const import (
     SPOTIFYPLUS,
     VERSION,
 )
+from .podcast import MAX_PAGES, PAGE, plan, touched
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 # SpotifyPlus: "... (retry-after: 66000 seconds)"
@@ -72,6 +73,20 @@ class AlbumCache:
             await self._lockout.async_save(self._until)
             raise LockedOut(self._until[bucket]) from err
 
+    async def show(self, key: str, fetch) -> dict | None:
+        """Remember which show a name stands for. Episodes are never cached."""
+        async with self._lock:
+            if self._data is None:
+                self._data = await self._store.async_load() or {}
+            hit = self._data.get(key)
+            if hit and time.time() < _expires(hit):
+                return hit["result"]
+            result = await fetch()
+            if result:
+                self._data[key] = {"expires": time.time() + CACHE_SECONDS, "result": result}
+                await self._store.async_save(self._data)
+            return result
+
     async def get(self, key: str, fetch) -> dict:
         async with self._lock:
             if self._data is None:
@@ -96,8 +111,12 @@ async def async_setup(hass: HomeAssistant, config) -> bool:
     card = Path(__file__).parent / "frontend" / "card.js"
     await hass.http.async_register_static_paths([StaticPathConfig(CARD_URL, str(card), False)])
     add_extra_js_url(hass, f"{CARD_URL}?v={VERSION}")
+    podcast = Path(__file__).parent / "frontend" / "podcast.js"
+    url = f"/{DOMAIN}/podcast.js"
+    await hass.http.async_register_static_paths([StaticPathConfig(url, str(podcast), False)])
+    add_extra_js_url(hass, f"{url}?v={VERSION}")
     hass.data[DOMAIN] = AlbumCache(hass)
-    for command in (ws_search, ws_play, ws_append):
+    for command in (ws_search, ws_play, ws_append, ws_podcast, ws_podcast_play):
         websocket_api.async_register_command(hass, command)
     return True
 
@@ -259,5 +278,98 @@ async def ws_append(hass, connection, msg):
                 playlist_id=playing["uri"].split(":")[-1],
                 uris=",".join(uris[start : start + 100]),
             )
+
+    await _reply(connection, msg, job())
+
+
+async def _next_episodes(hass, context, name: str, skip: str):
+    """Find the show, read its episodes newest first, and plan what to play."""
+    cache = hass.data[DOMAIN]
+
+    async def find_show():
+        found = await cache.ask(
+            "search",
+            lambda: _call(hass, context, "search_shows", criteria=name, limit=5),
+        )
+        shows = found["result"]["items"]
+        if not shows:
+            return None
+        show = next(
+            (s for s in shows if s["name"].casefold() == name.casefold()), shows[0]
+        )
+        return {"id": show["id"], "name": show["name"]}
+
+    show = await cache.show(f"{_player(hass)}|show|{name.casefold()}", find_show)
+    if not show:
+        return None, [], 0
+    episodes = []
+    # Stop at the first page that holds something you listened to.
+    for page in range(MAX_PAGES):
+        response = await cache.ask(
+            "episodes",
+            lambda: _call(
+                hass,
+                context,
+                "get_show_episodes",
+                show_id=show["id"],
+                limit=PAGE,
+                offset=page * PAGE,
+            ),
+        )
+        items = response["result"]["items"]
+        episodes += items
+        if len(items) < PAGE or any(touched(e) for e in items):
+            break
+    words = [w.strip().casefold() for w in skip.split(",") if w.strip()]
+    queue, position = plan(episodes, words)
+    return show["name"], queue, position
+
+
+PODCAST_FIELDS = {vol.Required("podcast"): str, vol.Optional("skip", default=""): str}
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/podcast", **PODCAST_FIELDS}
+)
+@websocket_api.async_response
+async def ws_podcast(hass, connection, msg):
+    async def job():
+        show, queue, position = await _next_episodes(
+            hass, connection.context(msg), msg["podcast"].strip(), msg["skip"]
+        )
+        return {
+            "show": show,
+            "position_ms": position,
+            "episodes": [
+                {"name": e["name"], "date": e.get("release_date")} for e in queue
+            ],
+        }
+
+    await _reply(connection, msg, job())
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/podcast_play", **PODCAST_FIELDS}
+)
+@websocket_api.async_response
+async def ws_podcast_play(hass, connection, msg):
+    async def job():
+        context = connection.context(msg)
+        # Read again now, so the resume position is current.
+        show, queue, position = await _next_episodes(
+            hass, context, msg["podcast"].strip(), msg["skip"]
+        )
+        if not queue:
+            raise HomeAssistantError("No unplayed episode found")
+        await _call(
+            hass,
+            context,
+            "player_media_play_tracks",
+            response=False,
+            uris=",".join(e["uri"] for e in queue),
+            position_ms=position,
+            shuffle=False,
+        )
+        return {"show": show, "count": len(queue)}
 
     await _reply(connection, msg, job())
