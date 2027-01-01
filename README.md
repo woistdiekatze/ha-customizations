@@ -26,6 +26,10 @@ artist: ABBA
 
 The best match for the name is used, so write it as Spotify does.
 
+## Cache
+
+Album lists are kept for 7 days, also across restarts, to save Spotify quota. A new release can take that long to show up. To refresh sooner, delete `.storage/spotify_albums.albums` and restart.
+
 ## Settings
 
 To change the player later: the integration's **Configure** button.

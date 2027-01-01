@@ -1,5 +1,8 @@
 """Run against a real Home Assistant core with a fake SpotifyPlus."""
 
+import time
+from unittest.mock import patch
+
 from homeassistant.core import SupportsResponse
 from homeassistant.setup import async_setup_component
 
@@ -33,6 +36,8 @@ async def test_flow_and_commands(hass, hass_ws_client, enable_custom_integration
         supports_response=SupportsResponse.OPTIONAL,
     )
     assert await async_setup_component(hass, "http", {})
+    from custom_components.spotify_albums import AlbumCache
+    from custom_components.spotify_albums.const import CACHE_SECONDS
 
     flow = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
     assert flow["type"] == "form"
@@ -52,6 +57,18 @@ async def test_flow_and_commands(hass, hass_ws_client, enable_custom_integration
     result = await send(type=f"{DOMAIN}/search", artist="abba")
     assert result["albums"][0]["uri"] == "spotify:album:9"
     assert calls[-1][1]["limit_total"] == 9999
+    before = len(calls)
+    assert await send(type=f"{DOMAIN}/search", artist=" ABBA ") == result
+    assert len(calls) == before  # served from the cache
+
+    # still cached after a restart, gone once expired
+    hass.data[DOMAIN] = AlbumCache(hass)
+    await send(type=f"{DOMAIN}/search", artist="abba")
+    assert len(calls) == before
+    with patch("time.time", return_value=time.time() + CACHE_SECONDS + 1):
+        await send(type=f"{DOMAIN}/search", artist="abba")
+    assert len(calls) == before + 2
+
     await send(type=f"{DOMAIN}/play", uri="spotify:album:9")
     assert "device_id" not in calls[-1][1]
     await send(type=f"{DOMAIN}/append", uri="spotify:album:9")

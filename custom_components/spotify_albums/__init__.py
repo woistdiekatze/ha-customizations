@@ -1,6 +1,8 @@
 """Browse an artist's albums and play them or append them to the playlist on the active Spotify device."""
 
+import asyncio
 from pathlib import Path
+import time
 
 import voluptuous as vol
 
@@ -11,10 +13,38 @@ from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.storage import Store
 
-from .const import CARD_URL, CONF_PLAYER, DOMAIN, SPOTIFYPLUS, VERSION
+from .const import CACHE_SECONDS, CARD_URL, CONF_PLAYER, DOMAIN, SPOTIFYPLUS, VERSION
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
+
+class AlbumCache:
+    """Keep search results on disk, so a dashboard view costs no Spotify quota."""
+
+    def __init__(self, hass: HomeAssistant) -> None:
+        self._store = Store(hass, 1, f"{DOMAIN}.albums")
+        self._data: dict | None = None
+        # Two cards asking at once must not both go to Spotify.
+        self._lock = asyncio.Lock()
+
+    async def get(self, key: str, fetch) -> dict:
+        async with self._lock:
+            if self._data is None:
+                self._data = await self._store.async_load() or {}
+            now = time.time()
+            hit = self._data.get(key)
+            if hit and now - hit["time"] < CACHE_SECONDS:
+                return hit["result"]
+            result = await fetch()
+            if result["albums"]:
+                self._data = {
+                    k: v for k, v in self._data.items() if now - v["time"] < CACHE_SECONDS
+                }
+                self._data[key] = {"time": now, "result": result}
+                await self._store.async_save(self._data)
+            return result
 
 
 async def async_setup(hass: HomeAssistant, config) -> bool:
@@ -22,6 +52,7 @@ async def async_setup(hass: HomeAssistant, config) -> bool:
     card = Path(__file__).parent / "frontend" / "card.js"
     await hass.http.async_register_static_paths([StaticPathConfig(CARD_URL, str(card), False)])
     add_extra_js_url(hass, f"{CARD_URL}?v={VERSION}")
+    hass.data[DOMAIN] = AlbumCache(hass)
     for command in (ws_search, ws_play, ws_append):
         websocket_api.async_register_command(hass, command)
     return True
@@ -65,9 +96,10 @@ async def _reply(connection, msg, job) -> None:
 )
 @websocket_api.async_response
 async def ws_search(hass, connection, msg):
-    async def job():
+    name = msg["artist"].strip()
+
+    async def fetch():
         context = connection.context(msg)
-        name = msg["artist"].strip()
         found = await _call(hass, context, "search_artists", criteria=name, limit=5)
         artists = found["result"]["items"]
         if not artists:
@@ -91,6 +123,11 @@ async def ws_search(hass, connection, msg):
                 for a in albums["result"]["items"]
             ],
         }
+
+    async def job():
+        # _player() fails here if the integration is not set up, cached or not.
+        key = f"{_player(hass)}|{name.casefold()}"
+        return await hass.data[DOMAIN].get(key, fetch)
 
     await _reply(connection, msg, job())
 
