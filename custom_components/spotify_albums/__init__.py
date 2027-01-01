@@ -18,14 +18,18 @@ from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from .const import (
-    CACHE_SECONDS,
     CARD_URL,
+    CONF_ALBUM_DAYS,
     CONF_PLAYER,
+    CONF_PODCAST_MINUTES,
+    DEFAULT_ALBUM_DAYS,
+    DEFAULT_PODCAST_MINUTES,
     DOMAIN,
     SEARCH_FALLBACK_LIMIT,
     SPOTIFYPLUS,
     VERSION,
 )
+from .podcast import MAX_PAGES, PAGE, plan, touched
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 # SpotifyPlus: "... (retry-after: 66000 seconds)"
@@ -41,9 +45,19 @@ class LockedOut(HomeAssistantError):
         self.until = until
 
 
-def _expires(entry: dict) -> float:
-    # entries written by 0.4.x only carry the time they were stored
-    return entry.get("expires", entry.get("time", 0) + CACHE_SECONDS)
+def _option(hass: HomeAssistant, key: str, default: int) -> int:
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        return entry.options.get(key, default)
+    return default
+
+
+def _expires(entry: dict, lifetime: float) -> float:
+    # "until" marks a stopgap; 0.5.x and 0.6.x only stored "expires"
+    if "until" in entry:
+        return entry["until"]
+    if "time" in entry:
+        return entry["time"] + lifetime
+    return entry.get("expires", 0)
 
 
 class AlbumCache:
@@ -54,6 +68,8 @@ class AlbumCache:
         self._data: dict | None = None
         self._lockout = Store(hass, 1, f"{DOMAIN}.lockout")
         self._until: dict | None = None
+        self._hass = hass
+        self.podcasts: dict = {}  # in memory only: listening positions age fast
         # Two cards asking at once must not both go to Spotify.
         self._lock = asyncio.Lock()
 
@@ -72,21 +88,40 @@ class AlbumCache:
             await self._lockout.async_save(self._until)
             raise LockedOut(self._until[bucket]) from err
 
+    def _lifetime(self) -> float:
+        return _option(self._hass, CONF_ALBUM_DAYS, DEFAULT_ALBUM_DAYS) * 86400
+
+    async def show(self, key: str, fetch) -> dict | None:
+        """Remember which show a name stands for. Episodes are never cached."""
+        async with self._lock:
+            if self._data is None:
+                self._data = await self._store.async_load() or {}
+            hit = self._data.get(key)
+            if hit and time.time() < _expires(hit, self._lifetime()):
+                return hit["result"]
+            result = await fetch()
+            if result:
+                self._data[key] = {"time": time.time(), "result": result}
+                await self._store.async_save(self._data)
+            return result
+
     async def get(self, key: str, fetch) -> dict:
         async with self._lock:
             if self._data is None:
                 self._data = await self._store.async_load() or {}
             now = time.time()
             hit = self._data.get(key)
-            if hit and now < _expires(hit):
+            lifetime = self._lifetime()
+            if hit and now < _expires(hit, lifetime):
                 return hit["result"]
             result, expires = await fetch()
             if result["albums"] or result.get("partial"):
                 self._data = {
-                    k: v for k, v in self._data.items() if now < _expires(v)
+                    k: v for k, v in self._data.items() if now < _expires(v, lifetime)
                 }
-                expires = expires or now + CACHE_SECONDS
-                self._data[key] = {"expires": expires, "result": result}
+                self._data[key] = {"time": now, "result": result}
+                if expires:
+                    self._data[key]["until"] = expires
                 await self._store.async_save(self._data)
             return result
 
@@ -96,8 +131,12 @@ async def async_setup(hass: HomeAssistant, config) -> bool:
     card = Path(__file__).parent / "frontend" / "card.js"
     await hass.http.async_register_static_paths([StaticPathConfig(CARD_URL, str(card), False)])
     add_extra_js_url(hass, f"{CARD_URL}?v={VERSION}")
+    podcast = Path(__file__).parent / "frontend" / "podcast.js"
+    url = f"/{DOMAIN}/podcast.js"
+    await hass.http.async_register_static_paths([StaticPathConfig(url, str(podcast), False)])
+    add_extra_js_url(hass, f"{url}?v={VERSION}")
     hass.data[DOMAIN] = AlbumCache(hass)
-    for command in (ws_search, ws_play, ws_append):
+    for command in (ws_search, ws_play, ws_append, ws_podcast, ws_podcast_play):
         websocket_api.async_register_command(hass, command)
     return True
 
@@ -259,5 +298,113 @@ async def ws_append(hass, connection, msg):
                 playlist_id=playing["uri"].split(":")[-1],
                 uris=",".join(uris[start : start + 100]),
             )
+
+    await _reply(connection, msg, job())
+
+
+async def _next_episodes(hass, context, name: str, skip: str, fresh: bool):
+    """Plan what to play, from memory unless it is too old or `fresh` is asked."""
+    podcasts = hass.data[DOMAIN].podcasts
+    key = (_player(hass), name.casefold(), skip)
+    minutes = _option(hass, CONF_PODCAST_MINUTES, DEFAULT_PODCAST_MINUTES)
+    hit = podcasts.get(key)
+    if not fresh and hit and time.time() - hit[0] < minutes * 60:
+        return hit[1]
+    result = await _read_episodes(hass, context, name, skip)
+    podcasts[key] = (time.time(), result)
+    return result
+
+
+async def _read_episodes(hass, context, name: str, skip: str):
+    """Find the show, read its episodes newest first, and plan what to play."""
+    cache = hass.data[DOMAIN]
+
+    async def find_show():
+        found = await cache.ask(
+            "search",
+            lambda: _call(hass, context, "search_shows", criteria=name, limit=5),
+        )
+        shows = found["result"]["items"]
+        if not shows:
+            return None
+        show = next(
+            (s for s in shows if s["name"].casefold() == name.casefold()), shows[0]
+        )
+        return {"id": show["id"], "name": show["name"]}
+
+    show = await cache.show(f"{_player(hass)}|show|{name.casefold()}", find_show)
+    if not show:
+        return None, [], 0
+    episodes = []
+    # Stop at the first page that holds something you listened to.
+    for page in range(MAX_PAGES):
+        response = await cache.ask(
+            "episodes",
+            lambda: _call(
+                hass,
+                context,
+                "get_show_episodes",
+                show_id=show["id"],
+                limit=PAGE,
+                offset=page * PAGE,
+            ),
+        )
+        items = response["result"]["items"]
+        episodes += items
+        if len(items) < PAGE or any(touched(e) for e in items):
+            break
+    words = [w.strip().casefold() for w in skip.split(",") if w.strip()]
+    queue, position = plan(episodes, words)
+    return show["name"], queue, position
+
+
+PODCAST_FIELDS = {vol.Required("podcast"): str, vol.Optional("skip", default=""): str}
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/podcast", **PODCAST_FIELDS, vol.Optional("fresh", default=False): bool}
+)
+@websocket_api.async_response
+async def ws_podcast(hass, connection, msg):
+    async def job():
+        show, queue, position = await _next_episodes(
+            hass, connection.context(msg), msg["podcast"].strip(), msg["skip"], msg["fresh"]
+        )
+        return {
+            "show": show,
+            "position_ms": position,
+            "episodes": [
+                {"name": e["name"], "date": e.get("release_date")} for e in queue
+            ],
+        }
+
+    await _reply(connection, msg, job())
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/podcast_play", **PODCAST_FIELDS}
+)
+@websocket_api.async_response
+async def ws_podcast_play(hass, connection, msg):
+    async def job():
+        context = connection.context(msg)
+        # Always read again, so the resume position is current.
+        show, queue, position = await _next_episodes(
+            hass, context, msg["podcast"].strip(), msg["skip"], True
+        )
+        if not queue:
+            raise HomeAssistantError("No unplayed episode found")
+        await _call(
+            hass,
+            context,
+            "player_media_play_tracks",
+            response=False,
+            uris=",".join(e["uri"] for e in queue),
+            position_ms=position,
+            shuffle=False,
+        )
+        # What was just read is outdated as soon as it plays.
+        hass.data[DOMAIN].podcasts.clear()
+        return {"show": show, "count": len(queue)}
 
     await _reply(connection, msg, job())

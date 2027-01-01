@@ -28,7 +28,7 @@ The best match for the name is used, so write it as Spotify does.
 
 ## Cache
 
-Album lists are kept for 7 days, also across restarts, to save Spotify quota. A new release can take that long to show up. To refresh sooner, delete `.storage/spotify_albums.albums` and restart.
+Album lists are kept for 7 days (configurable), also across restarts, to save Spotify quota. A new release can take that long to show up. To refresh sooner, delete `.storage/spotify_albums.albums` and restart.
 
 ## Quota lockout
 
@@ -36,9 +36,17 @@ If Spotify answers a search with a retry time, no further searches are sent unti
 
 If only the album list is blocked, the card looks the albums up through Spotify search instead (first 100 hits, marked "may be incomplete"). That result is replaced by the full list after the lockout.
 
+## Podcast card
+
+Add card → **Spotify Podcast**. Search a podcast, or enter a **Fixed podcast** in the card editor.
+
+It takes the newest episode you finished or started and plays everything after it, oldest first (up to 50). A started episode is resumed. Episodes Spotify reports as not playable are left out. If subscriber episodes still show up, put words from their titles in **Skip titles containing** (comma separated).
+
+Pressing Play replaces what is playing and turns shuffle off. The episode list is kept for 30 minutes; the refresh button and Play always read it fresh.
+
 ## Settings
 
-To change the player later: the integration's **Configure** button.
+The integration's **Configure** button changes the player, the album cache time (days) and the podcast cache time (minutes, 0 = off).
 
 ## YAML examples
 

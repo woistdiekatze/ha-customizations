@@ -15,7 +15,9 @@
       "init": {
         "title": "Spotify Albums",
         "data": {
-          "player": "SpotifyPlus player"
+          "player": "SpotifyPlus player",
+          "album_cache_days": "Keep album lists (days)",
+          "podcast_cache_minutes": "Keep podcast episode lists (minutes, 0 = off)"
         }
       }
     }
