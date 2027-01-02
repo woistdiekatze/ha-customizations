@@ -2,7 +2,9 @@
 
 MAX_QUEUE = 50  # Spotify accepts at most 50 items in one play request
 PAGE = 50
-MAX_PAGES = 40  # 2000 episodes, to bound the quota one card can use
+MAX_PAGES = 40  # to bound the quota one request of a card can use
+# what is stored of an episode
+EPISODE_KEYS = ("uri", "name", "release_date", "resume_point", "is_playable", "restrictions")
 
 
 def _position(episode: dict) -> tuple[bool, int]:

@@ -44,11 +44,11 @@ It starts at the oldest episode you have not finished (resuming it if started) a
 
 Pressing Play replaces what is playing and turns shuffle off. The episode list is kept for 30 minutes; the refresh button and Play always read it fresh.
 
-The card remembers where your finished episodes end and reads only from there on. It reads everything again after 30 days (configurable). Until then, an older episode you mark as unplayed is not noticed.
+The card stores the episode list, also across restarts. Later it asks Spotify only for the place where you are listening, and for newer episodes when the playlist needs them: usually one or two requests. It reads everything again after 30 days (configurable). Until then, an older episode you mark as unplayed is not noticed, and with **Skip already finished episodes** one you finished far ahead may still be listed. The stored list is shown for 24 hours (configurable); **Play** and the refresh button always ask Spotify.
 
 ## Settings
 
-The integration's **Configure** button changes the player, the album cache time (days) and the podcast cache time (minutes, 0 = off).
+The integration's **Configure** button changes the player, the album cache time (days) and the podcast cache time (minutes, 0 = off, default 1440).
 
 ## YAML examples
 

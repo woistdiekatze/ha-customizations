@@ -18,7 +18,7 @@
           "player": "SpotifyPlus player",
           "album_cache_days": "Keep album lists (days)",
           "podcast_cache_minutes": "Keep podcast episode lists (minutes, 0 = off)",
-          "finished_cache_days": "Re-read finished podcast episodes every (days, 0 = always)"
+          "finished_cache_days": "Re-read the whole podcast every (days, 0 = always)"
         }
       }
     }

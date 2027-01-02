@@ -74,7 +74,7 @@ class SpotifyAlbumsOptionsFlow(config_entries.OptionsFlow):
                 vol.Required(
                     CONF_PODCAST_MINUTES,
                     default=entry.options.get(CONF_PODCAST_MINUTES, DEFAULT_PODCAST_MINUTES),
-                ): _number(0, 1440, "min"),
+                ): _number(0, 10080, "min"),
                 vol.Required(
                     CONF_FINISHED_DAYS,
                     default=entry.options.get(CONF_FINISHED_DAYS, DEFAULT_FINISHED_DAYS),

@@ -82,16 +82,24 @@ async def test_podcast(hass, hass_ws_client, enable_custom_integrations):
     assert result["episodes"][0]["name"] == "Folge 100"
     assert len(result["episodes"]) == 21
 
-    # the finished block (1..99) was remembered: only the newest page is read
+    # stored: one request is enough to see where listening goes on
     before = len(calls)
     result = await send(type=f"{DOMAIN}/podcast", fresh=True, **args)
     assert result["episodes"][0]["name"] == "Folge 100"
     assert len(calls) == before + 1
 
-    # finishing more moves the marker, new episodes do not disturb it
+    # finishing more moves the start, new episodes are appended
     feed[:] = [episode(n, done=n < 110) for n in range(125, 0, -1)]
     result = await send(type=f"{DOMAIN}/podcast", fresh=True, **args)
-    assert result["episodes"][0]["name"] == "Folge 110"
+    names = [e["name"] for e in result["episodes"]]
+    assert names == [f"Folge {n}" for n in range(110, 126)]
+
+    # the stored list survives a restart without any request
+    hass.data[DOMAIN].feeds = None
+    before = len(calls)
+    result = await send(type=f"{DOMAIN}/podcast", **args)
+    assert [e["name"] for e in result["episodes"]] == names
+    assert len(calls) == before
 
     # an episode vanishing from the feed is noticed: full read again
     feed[:] = [e for e in feed if e["name"] != "Folge 5"]
@@ -99,6 +107,26 @@ async def test_podcast(hass, hass_ws_client, enable_custom_integrations):
     result = await send(type=f"{DOMAIN}/podcast", fresh=True, **args)
     assert result["episodes"][0]["name"] == "Folge 110"
     assert len(calls) > before + 2
+
+    # so is one removed while another appears (same total)
+    feed[:] = [episode(126)] + [e for e in feed if e["name"] != "Folge 110"]
+    result = await send(type=f"{DOMAIN}/podcast", fresh=True, **args)
+    assert result["episodes"][0]["name"] == "Folge 111"
+    assert result["episodes"][-1]["name"] == "Folge 126"
+
+    # far from the newest end only the current page is read again
+    feed[:] = [episode(n, done=n < 100) for n in range(600, 0, -1)]
+    result = await send(type=f"{DOMAIN}/podcast", fresh=True, **args)
+    assert result["episodes"][0]["name"] == "Folge 100"
+    before = len(calls)
+    result = await send(type=f"{DOMAIN}/podcast", fresh=True, **args)
+    assert len(result["episodes"]) == 50
+    assert len(calls) == before + 2  # newest page (count) and current page
+
+    # more than a page finished elsewhere: read on until the current one
+    feed[:] = [episode(n, done=n < 260) for n in range(600, 0, -1)]
+    result = await send(type=f"{DOMAIN}/podcast", fresh=True, **args)
+    assert [e["name"] for e in result["episodes"]] == [f"Folge {n}" for n in range(260, 310)]
 
     # cache time 0 switches it off
     entry = hass.config_entries.async_entries(DOMAIN)[0]
@@ -110,7 +138,7 @@ async def test_podcast(hass, hass_ws_client, enable_custom_integrations):
     assert done["data"]["album_cache_days"] == 30
     before = len(calls)
     await send(type=f"{DOMAIN}/podcast", podcast="show", skip="pro ")
-    assert len(calls) == before + 1  # read again, one request thanks to the marker
+    assert len(calls) > before  # asks Spotify again
 
     # some shows are listed oldest first: same result, playing order oldest first
     for total in (6, 130):
