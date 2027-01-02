@@ -31,7 +31,15 @@ from .const import (
     SPOTIFYPLUS,
     VERSION,
 )
-from .podcast import MAX_PAGES, MAX_QUEUE, PAGE, done_block, listed_oldest_first, plan
+from .podcast import (
+    EPISODE_KEYS,
+    MAX_PAGES,
+    MAX_QUEUE,
+    PAGE,
+    done_block,
+    listed_oldest_first,
+    plan,
+)
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 # SpotifyPlus: "... (retry-after: 66000 seconds)"
@@ -71,9 +79,9 @@ class AlbumCache:
         self._lockout = Store(hass, 1, f"{DOMAIN}.lockout")
         self._until: dict | None = None
         self._hass = hass
-        self.podcasts: dict = {}  # in memory only: listening positions age fast
-        # where each show's finished block ends, counted from the oldest episode
-        self.markers = Store(hass, 1, f"{DOMAIN}.finished")
+        # podcast episode lists, read and written by _next_episodes
+        self.episodes = Store(hass, 1, f"{DOMAIN}.episodes")
+        self.feeds: dict | None = None
         # Two cards asking at once must not both go to Spotify.
         self._lock = asyncio.Lock()
 
@@ -96,7 +104,7 @@ class AlbumCache:
         return _option(self._hass, CONF_ALBUM_DAYS, DEFAULT_ALBUM_DAYS) * 86400
 
     async def show(self, key: str, fetch) -> dict | None:
-        """Remember which show a name stands for. Episodes are never cached."""
+        """Remember which show a name stands for."""
         async with self._lock:
             if self._data is None:
                 self._data = await self._store.async_load() or {}
@@ -306,23 +314,85 @@ async def ws_append(hass, connection, msg):
     await _reply(connection, msg, job())
 
 
+class Feed:
+    """A show's episodes, oldest first, from `base` on, as far as they were needed."""
+
+    def __init__(self, fetch_page, first: dict, saved: dict) -> None:
+        self._fetch_page = fetch_page
+        self._first = first["items"]  # costs nothing to use again
+        self.total = first.get("total") or len(first["items"])
+        self._ascending = listed_oldest_first(first["items"])
+        self._pages = 1
+        self.base: int = saved.get("base", 0)
+        self.episodes: list[dict] = list(saved.get("episodes", []))
+
+    @property
+    def end(self) -> int:
+        return self.base + len(self.episodes)
+
+    async def _read(self, low: int, high: int) -> list[dict]:
+        """Read episodes `low` to `high`, counted from the oldest."""
+        # Spotify counts from the newest, except for shows it lists oldest first.
+        offset = low if self._ascending else self.total - high
+        limit = high - low
+        if offset + limit <= len(self._first):
+            items = self._first[offset : offset + limit]
+        else:
+            if self._pages >= MAX_PAGES:
+                raise HomeAssistantError("Too many episodes to read at once. Try again")
+            self._pages += 1
+            items = (await self._fetch_page(offset, limit))["items"]
+        items = items if self._ascending else items[::-1]
+        return [{k: e[k] for k in EPISODE_KEYS if k in e} for e in items]
+
+    async def _update(self, start: int) -> list[dict] | None:
+        """Read from `start` on. None means the stored list no longer fits."""
+        chunk = await self._read(start, min(start + PAGE, self.total))
+        at = start - self.base
+        if at < len(self.episodes):
+            if not chunk or chunk[0]["uri"] != self.episodes[at]["uri"]:
+                return None  # an episode was removed, or inserted further back
+        self.episodes[at : at + len(chunk)] = chunk
+        return chunk
+
+    async def refresh(self, words: list[str]) -> bool:
+        """Read the listening positions again, where listening goes on."""
+        done = done_block(self.episodes, words)
+        # from the last finished one, to notice if it was marked unplayed again
+        start = self.base + max(done - 1, 0)
+        while True:
+            chunk = await self._update(start)
+            if chunk is None or (done and not done_block(chunk[:1], words)):
+                return False
+            done = 0  # only the first page starts with it
+            if done_block(chunk, words) < len(chunk) or start + len(chunk) >= self.total:
+                return True
+            start += len(chunk) - 1
+
+    async def extend(self, words: list[str], skip_finished: bool) -> bool:
+        """Read on towards the newest until the playlist is full."""
+        while self.end < self.total and len(self.queue(words, skip_finished)[0]) < MAX_QUEUE:
+            # one episode overlaps, to notice a changed feed
+            if await self._update(max(self.base, self.end - 1)) is None:
+                return False
+        return True
+
+    def queue(self, words: list[str], skip_finished: bool) -> tuple[list[dict], int]:
+        return plan(self.episodes[::-1], words, skip_finished)
+
+    def trim(self, words: list[str]) -> None:
+        """Forget what is finished, except the last one."""
+        done = max(done_block(self.episodes, words) - 1, 0)
+        self.base += done
+        del self.episodes[:done]
+
+
 async def _next_episodes(hass, context, msg: dict, fresh: bool):
-    """Plan what to play, from memory unless it is too old or `fresh` is asked."""
-    podcasts = hass.data[DOMAIN].podcasts
-    name, skip = msg["podcast"].strip(), msg["skip"]
-    key = (_player(hass), name.casefold(), skip, msg["skip_finished"])
-    minutes = _option(hass, CONF_PODCAST_MINUTES, DEFAULT_PODCAST_MINUTES)
-    hit = podcasts.get(key)
-    if not fresh and hit and time.time() - hit[0] < minutes * 60:
-        return hit[1]
-    result = await _read_episodes(hass, context, name, skip, msg["skip_finished"])
-    podcasts[key] = (time.time(), result)
-    return result
-
-
-async def _read_episodes(hass, context, name: str, skip: str, skip_finished: bool):
-    """Find the show, read its episodes from the oldest end, and plan what to play."""
+    """Plan what to play, reading from Spotify only what may have changed."""
     cache = hass.data[DOMAIN]
+    name, skip = msg["podcast"].strip(), msg["skip"]
+    skip_finished = msg["skip_finished"]
+    words = [w.strip().casefold() for w in skip.split(",") if w.strip()]
 
     async def find_show():
         found = await cache.ask(
@@ -355,57 +425,53 @@ async def _read_episodes(hass, context, name: str, skip: str, skip_finished: boo
         )
         return response["result"]
 
-    words = [w.strip().casefold() for w in skip.split(",") if w.strip()]
-    # The first page tells how many there are and in which direction they run.
-    first = await fetch_page(0, PAGE)
-    total = first.get("total") or len(first["items"])
-    ascending = listed_oldest_first(first["items"])
-
-    async def read(start: int, limit: int) -> list[dict]:
-        """Read a slice counted from the newest episode, returned newest first."""
-        offset = max(0, total - start - limit) if ascending else start
-        if offset == 0 and limit <= len(first["items"]):
-            items = first["items"][:limit]
-        else:
-            items = (await fetch_page(offset, limit))["items"]
-        return items[::-1] if ascending else items
-
-    # Skip the finished block found last time. Counting from the oldest episode
-    # stays valid when new ones are published.
-    markers = await cache.markers.async_load() or {}
+    if cache.feeds is None:
+        cache.feeds = await cache.episodes.async_load() or {}
     key = f"{_player(hass)}|{show['id']}|{skip.casefold()}"
-    days = _option(hass, CONF_FINISHED_DAYS, DEFAULT_FINISHED_DAYS)
-    mark = markers.get(key)
-    if mark and (time.time() - mark["time"] >= days * 86400 or mark["done"] > total):
-        mark = None
-    # Read its last episode again, to notice if the feed or its state changed.
-    end = total - mark["done"] + 1 if mark else total
-    episodes: list[dict] = []
-    queue, position = [], 0
-    for _ in range(MAX_PAGES):
-        start = max(0, end - PAGE)
-        chunk = await read(start, end - start)
-        if mark and not episodes:
-            anchor = chunk[-1] if chunk else {}
-            if anchor.get("uri") != mark["uri"] or done_block([anchor], words) != 1:
-                mark, end = None, total  # start over from the oldest episode
-                continue
-        episodes = chunk + episodes
-        end = start
-        queue, position = plan(episodes, words, skip_finished)
-        if not end or len(queue) >= MAX_QUEUE:
-            oldest_first = episodes[::-1]
-            block = done_block(oldest_first, words)
-            if block and days:
-                markers[key] = {
-                    "done": block + (mark["done"] - 1 if mark else 0),
-                    "uri": oldest_first[block - 1]["uri"],
-                    # time of the last full read, so it is repeated now and then
-                    "time": mark["time"] if mark else time.time(),
-                }
-                await cache.markers.async_save(markers)
+    saved = cache.feeds.get(key, {})
+    now = time.time()
+    minutes = _option(hass, CONF_PODCAST_MINUTES, DEFAULT_PODCAST_MINUTES)
+    if not fresh and now - saved.get("checked", 0) < minutes * 60:
+        queue, position = plan(saved["episodes"][::-1], words, skip_finished)
+        # A short list may only mean that it was read for a different card.
+        if len(queue) >= MAX_QUEUE or saved["base"] + len(saved["episodes"]) >= saved["total"]:
             return show["name"], queue, position
-    raise HomeAssistantError("This podcast has too many episodes to read")
+
+    first = await fetch_page(0, PAGE)
+    days = _option(hass, CONF_FINISHED_DAYS, DEFAULT_FINISHED_DAYS)
+    # Fewer episodes than before, or time for a full read again: start over.
+    usable = (
+        saved.get("episodes")
+        and now - saved["full"] < days * 86400
+        and (first.get("total") or len(first["items"])) >= saved["total"]
+    )
+    full = saved["full"] if usable else now
+    feed = Feed(fetch_page, first, saved if usable else {})
+    checked = 0
+    try:
+        if not (
+            (not usable or await feed.refresh(words))
+            and await feed.extend(words, skip_finished)
+        ):
+            full = now
+            feed = Feed(fetch_page, first, {})
+            if not await feed.extend(words, skip_finished):
+                raise HomeAssistantError("The episode list changed while reading. Try again")
+        checked = now
+    finally:
+        # Keep what was read, also when the quota ran out half way.
+        feed.trim(words)
+        if feed.episodes:
+            cache.feeds[key] = {
+                "base": feed.base,
+                "episodes": feed.episodes,
+                "total": feed.total,
+                "full": full,
+                "checked": checked,
+            }
+            await cache.episodes.async_save(cache.feeds)
+    queue, position = feed.queue(words, skip_finished)
+    return show["name"], queue, position
 
 
 PODCAST_FIELDS = {
@@ -442,10 +508,8 @@ async def ws_podcast(hass, connection, msg):
 async def ws_podcast_play(hass, connection, msg):
     async def job():
         context = connection.context(msg)
-        # Always read again, so the resume position is current.
-        show, queue, position = await _next_episodes(
-            hass, context, msg, True
-        )
+        # Always ask Spotify, so the resume position is current.
+        show, queue, position = await _next_episodes(hass, context, msg, True)
         if not queue:
             raise HomeAssistantError("No unplayed episode found")
         await _call(
@@ -458,7 +522,8 @@ async def ws_podcast_play(hass, connection, msg):
             shuffle=False,
         )
         # What was just read is outdated as soon as it plays.
-        hass.data[DOMAIN].podcasts.clear()
+        for feed in hass.data[DOMAIN].feeds.values():
+            feed["checked"] = 0
         return {"show": show, "count": len(queue)}
 
     await _reply(connection, msg, job())
